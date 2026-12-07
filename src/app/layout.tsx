@@ -17,7 +17,11 @@ export const metadata: Metadata = {
   description: "Plan multi-stop trips, split expenses fairly with Bitmask DP, chat encrypted, and sync squad photos live.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
   return (
     <html
       lang="en"
