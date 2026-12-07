@@ -4,15 +4,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   BellOff,
+  BellRing,
   Eye,
   EyeOff,
+  Film,
   Lock,
   MessageSquare,
   Send,
   ShieldCheck,
+  Smile,
   Sparkles,
   User,
   Users,
+  X,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { decryptMessage, encryptMessage } from "@/lib/crypto/e2ee";
@@ -25,6 +29,87 @@ interface DecryptedMsg extends TripMessage {
   plaintext: string;
 }
 
+type RichPayload =
+  | { type: "text"; text: string }
+  | { type: "sticker"; emoji: string; label: string; bg: string }
+  | { type: "gif"; url: string; label: string };
+
+const TRIP_STICKERS = [
+  { emoji: "💸", label: "Paise Bhej UPI!", bg: "bg-emerald-100" },
+  { emoji: "🏃‍♂️", label: "Late Ho Gaya Bro", bg: "bg-amber-100" },
+  { emoji: "☕", label: "Chai Break Chahiye", bg: "bg-orange-100" },
+  { emoji: "💀", label: "Bill Phat Gaya!", bg: "bg-rose-100" },
+  { emoji: "✅", label: "Hisaab Settled!", bg: "bg-lime-100" },
+  { emoji: "📸", label: "Photo Khinch Yaar", bg: "bg-sky-100" },
+  { emoji: "🚗", label: "Road Trip Vibes", bg: "bg-violet-100" },
+  { emoji: "🍕", label: "Bhook Lagi Hai!", bg: "bg-yellow-100" },
+  { emoji: "😎", label: "Full Paisa Vasool", bg: "bg-indigo-100" },
+  { emoji: "🛑", label: "Ruk Jaa Bhai!", bg: "bg-red-100" },
+  { emoji: "🔥", label: "Scene Set Hai!", bg: "bg-amber-200" },
+  { emoji: "😴", label: "Neend Aa Rahi", bg: "bg-slate-200" },
+];
+
+const CURATED_GIFS = [
+  {
+    label: "Take My Money 💸",
+    url: "https://media.giphy.com/media/sDcfxFDozb3bO/giphy.gif",
+  },
+  {
+    label: "Road Trip Party 🚗",
+    url: "https://media.giphy.com/media/l0MYt5jPR6QX5pnqM/giphy.gif",
+  },
+  {
+    label: "Let's Gooo 🚀",
+    url: "https://media.giphy.com/media/o75ajIFH0QnQC3nCeD/giphy.gif",
+  },
+  {
+    label: "Waiting For You ⏰",
+    url: "https://media.giphy.com/media/QBd2kLB5qDmysEXre9/giphy.gif",
+  },
+  {
+    label: "Mind Blown 🤯",
+    url: "https://media.giphy.com/media/xT0xeJpnrWC4XWblEk/giphy.gif",
+  },
+  {
+    label: "Happy Dance 🕺",
+    url: "https://media.giphy.com/media/blSTtZehjAZ8I/giphy.gif",
+  },
+  {
+    label: "Hungry Now 🍔",
+    url: "https://media.giphy.com/media/nuRXXyy020kta/giphy.gif",
+  },
+  {
+    label: "Done & Settled 👌",
+    url: "https://media.giphy.com/media/111ebonMs90YLu/giphy.gif",
+  },
+];
+
+function parseRichPayload(raw: string): RichPayload {
+  if (raw.startsWith("{")) {
+    try {
+      const obj = JSON.parse(raw);
+      if (obj?.__tsMedia === "sticker" && obj.emoji && obj.label) {
+        return {
+          type: "sticker",
+          emoji: String(obj.emoji),
+          label: String(obj.label),
+          bg: String(obj.bg || "bg-amber-100"),
+        };
+      }
+      if (obj?.__tsMedia === "gif" && typeof obj.url === "string") {
+        return {
+          type: "gif",
+          url: obj.url,
+          label: String(obj.label || "GIF"),
+        };
+      }
+    } catch {
+      // Fallback to plain text
+    }
+  }
+  return { type: "text", text: raw };
+}
+
 interface ChatTabProps {
   trip: Trip;
   members: TripMember[];
@@ -32,6 +117,8 @@ interface ChatTabProps {
   currentUserId: string | null;
   isAdmin: boolean;
   tone: ToneMode;
+  unreadByRoom?: Record<string, number>;
+  onRoomRead?: (roomKey: string) => void;
   onRefresh: () => Promise<void>;
   onToast: (msg: string) => void;
 }
@@ -43,6 +130,8 @@ export default function ChatTab({
   currentUserId,
   isAdmin,
   tone,
+  unreadByRoom = {},
+  onRoomRead,
   onRefresh,
   onToast,
 }: ChatTabProps) {
@@ -72,6 +161,11 @@ export default function ChatTab({
   const [sending, setSending] = useState(false);
   const [showCiphertext, setShowCiphertext] = useState(false);
 
+  // Stickers & GIF Picker Drawer State
+  const [pickerMode, setPickerMode] = useState<"none" | "stickers" | "gifs">("none");
+  const [customGifUrl, setCustomGifUrl] = useState("");
+  const [notifPermission, setNotifPermission] = useState<string>("default");
+
   // Reminder Schedule State
   const [frequency, setFrequency] = useState<"off" | "daily" | "weekly">(
     trip.reminder_frequency || "off"
@@ -82,8 +176,18 @@ export default function ChatTab({
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (typeof window !== "undefined" && "Notification" in window) {
+      setNotifPermission(Notification.permission);
+    }
+  }, []);
+
+  useEffect(() => {
     setFrequency(trip.reminder_frequency || "off");
   }, [trip.reminder_frequency]);
+
+  useEffect(() => {
+    onRoomRead?.(activeRoom);
+  }, [activeRoom, onRoomRead]);
 
   const transfers = useMemo(() => {
     try {
@@ -145,6 +249,20 @@ export default function ChatTab({
       supabase.removeChannel(channel);
     };
   }, [fetchAndDecryptMessages, supabase, trip.id]);
+
+  async function handleEnableBrowserNotifications() {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      onToast("In-app toast & sound alerts are already active on this device! 🔔");
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    setNotifPermission(perm);
+    if (perm === "granted") {
+      onToast("Browser notifications enabled for Group & Private DMs! 🔔✨");
+    } else {
+      onToast("Browser popup blocked — in-app toast & ping alerts remain active.");
+    }
+  }
 
   // Build deterministic reminder text locally (ZERO external AI calls!)
   const buildReminderText = useCallback(
@@ -286,11 +404,9 @@ export default function ChatTab({
     }
   }
 
-  async function handleSendMessage(e: React.FormEvent) {
-    e.preventDefault();
-    const clean = draftText.trim();
-    if (!clean || !myMember) return;
-
+  // Unified encrypted sender (handles text, stickers, and GIFs!)
+  async function sendEncryptedPayload(payloadString: string) {
+    if (!payloadString.trim() || !myMember) return;
     setSending(true);
     try {
       const isDM = activeRoom !== "group";
@@ -299,7 +415,7 @@ export default function ChatTab({
         : undefined;
 
       const { ciphertext, iv } = await encryptMessage(
-        clean,
+        payloadString,
         trip.id,
         trip.join_code,
         dmPair
@@ -317,12 +433,43 @@ export default function ChatTab({
       if (error) throw error;
 
       setDraftText("");
+      setPickerMode("none");
       await fetchAndDecryptMessages();
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Could not send message");
     } finally {
       setSending(false);
     }
+  }
+
+  async function handleSendMessage(e: React.FormEvent) {
+    e.preventDefault();
+    await sendEncryptedPayload(draftText.trim());
+  }
+
+  async function handleSendSticker(sticker: (typeof TRIP_STICKERS)[number]) {
+    const serialized = JSON.stringify({
+      __tsMedia: "sticker",
+      emoji: sticker.emoji,
+      label: sticker.label,
+      bg: sticker.bg,
+    });
+    await sendEncryptedPayload(serialized);
+  }
+
+  async function handleSendGif(url: string, label = "GIF") {
+    const cleanUrl = url.trim();
+    if (!/^https?:\/\//i.test(cleanUrl)) {
+      onToast("Paste a valid https:// GIF image URL!");
+      return;
+    }
+    const serialized = JSON.stringify({
+      __tsMedia: "gif",
+      url: cleanUrl,
+      label,
+    });
+    setCustomGifUrl("");
+    await sendEncryptedPayload(serialized);
   }
 
   async function handleSendPrivateNudge(debtorId: string) {
@@ -380,7 +527,7 @@ export default function ChatTab({
 
   return (
     <div className="space-y-4">
-      {/* Privacy Banner + Auto Reminder Controls */}
+      {/* Privacy Banner + Notifications + Auto Reminder Controls */}
       <div className="nb-card p-4 bg-gradient-to-r from-emerald-50 to-violet-50 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -390,19 +537,34 @@ export default function ChatTab({
                 End-to-End Encrypted Trip Chat (AES-256-GCM) 🔒
               </h2>
               <p className="text-[11px] font-semibold text-slate-600">
-                Encrypted in your browser before saving • Even Supabase DB only sees gibberish • Zero external AI leaks
+                Supports Text, Stickers &amp; GIFs • Group alerts notify everyone • DM alerts notify ONLY the recipient!
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowCiphertext((v) => !v)}
-            className="nb-btn bg-white px-3 py-1.5 text-xs inline-flex items-center gap-1.5"
-          >
-            {showCiphertext ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-            {showCiphertext ? "Show Decrypted" : "Peek Raw DB Ciphertext"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleEnableBrowserNotifications}
+              className={`nb-btn px-3 py-1.5 text-xs inline-flex items-center gap-1.5 ${
+                notifPermission === "granted"
+                  ? "bg-emerald-600 text-white"
+                  : "bg-amber-200 text-slate-900"
+              }`}
+            >
+              <BellRing className="w-3.5 h-3.5" />
+              {notifPermission === "granted" ? "Alerts Active ✓" : "Enable Alerts"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowCiphertext((v) => !v)}
+              className="nb-btn bg-white px-3 py-1.5 text-xs inline-flex items-center gap-1.5"
+            >
+              {showCiphertext ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              {showCiphertext ? "Show Decrypted" : "Peek Raw DB Ciphertext"}
+            </button>
+          </div>
         </div>
 
         {/* Auto Reminder Scheduler (Active Trips Only) */}
@@ -463,7 +625,7 @@ export default function ChatTab({
         <div className="md:col-span-4 nb-card p-3 space-y-3 h-fit">
           <div>
             <p className="text-[11px] font-extrabold uppercase text-slate-500 mb-1.5">
-              Group Room
+              Group Room (Notifies All)
             </p>
             <button
               type="button"
@@ -477,13 +639,20 @@ export default function ChatTab({
               <span className="inline-flex items-center gap-2">
                 <Users className="w-4 h-4" /> All Squad ({members.length})
               </span>
-              <Lock className="w-3.5 h-3.5 opacity-80" />
+              <span className="inline-flex items-center gap-1.5">
+                {(unreadByRoom["group"] || 0) > 0 && activeRoom !== "group" && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black">
+                    {unreadByRoom["group"]}
+                  </span>
+                )}
+                <Lock className="w-3.5 h-3.5 opacity-80" />
+              </span>
             </button>
           </div>
 
           <div className="pt-2 border-t border-slate-200 space-y-1.5">
             <p className="text-[11px] font-extrabold uppercase text-slate-500">
-              Personal 1-on-1 Chats (Isolated Keys)
+              Personal 1-on-1 Chats (Notifies Peer Only)
             </p>
             {otherMembers.length === 0 ? (
               <p className="text-xs text-slate-500 py-2">
@@ -492,6 +661,7 @@ export default function ChatTab({
             ) : (
               otherMembers.map((m) => {
                 const owesMoney = transfers.some((t) => t.fromMemberId === m.id);
+                const unreadDm = unreadByRoom[m.id] || 0;
                 return (
                   <div key={m.id} className="flex items-center gap-1.5">
                     <button
@@ -507,7 +677,14 @@ export default function ChatTab({
                         <User className="w-3.5 h-3.5 shrink-0" />
                         <span className="truncate">{m.display_name}</span>
                       </span>
-                      <Lock className="w-3 h-3 shrink-0 opacity-70" />
+                      <span className="inline-flex items-center gap-1 shrink-0">
+                        {unreadDm > 0 && activeRoom !== m.id && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black">
+                            {unreadDm}
+                          </span>
+                        )}
+                        <Lock className="w-3 h-3 opacity-70" />
+                      </span>
                     </button>
                     {!isClosed && owesMoney && (
                       <button
@@ -527,7 +704,7 @@ export default function ChatTab({
         </div>
 
         {/* Right Panel: Active Encrypted Conversation */}
-        <div className="md:col-span-8 nb-card flex flex-col h-[460px] overflow-hidden">
+        <div className="md:col-span-8 nb-card flex flex-col h-[500px] overflow-hidden relative">
           <div className="px-4 py-3 border-b-2 border-slate-900 bg-amber-50 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <MessageSquare className="w-4 h-4 text-[#ff6b35]" />
@@ -539,8 +716,8 @@ export default function ChatTab({
                 </h3>
                 <p className="text-[10px] font-bold text-emerald-700">
                   {activeRoom === "group"
-                    ? "🔒 Shared Trip AES-256 Key"
-                    : "🔒 Private 2-Person AES-256 Key (Even group admin cannot read)"}
+                    ? "🔒 Shared Trip AES-256 Key • Notifies all members"
+                    : "🔒 Private 2-Person AES-256 Key • Notifies only this person"}
                 </p>
               </div>
             </div>
@@ -554,7 +731,7 @@ export default function ChatTab({
                   No messages here yet!
                 </p>
                 <p className="text-xs mt-1">
-                  Every message is encrypted locally using AES-256-GCM before leaving your device.
+                  Send text, Trip Stickers 🎭, or GIFs — all encrypted locally using AES-256-GCM!
                 </p>
               </div>
             ) : (
@@ -563,6 +740,7 @@ export default function ChatTab({
                 const senderName = msg.is_system_reminder
                   ? "Buddy Reminder 🤖"
                   : memberMap.get(msg.sender_member_id || "")?.display_name || "Member";
+                const parsed = parseRichPayload(msg.plaintext);
 
                 return (
                   <div
@@ -576,7 +754,7 @@ export default function ChatTab({
                     }`}
                   >
                     <div
-                      className={`max-w-[85%] rounded-2xl border-2 border-slate-900 px-3.5 py-2 text-xs space-y-1 ${
+                      className={`max-w-[85%] rounded-2xl border-2 border-slate-900 px-3.5 py-2 text-xs space-y-1.5 ${
                         msg.is_system_reminder
                           ? "bg-amber-100 text-slate-900 w-full"
                           : isMine
@@ -598,9 +776,28 @@ export default function ChatTab({
                         <p className="font-mono text-[10px] break-all text-emerald-500 bg-black/80 p-1.5 rounded">
                           IV:{msg.iv.slice(0, 12)}... | CIPHER:{msg.ciphertext}
                         </p>
+                      ) : parsed.type === "sticker" ? (
+                        <div
+                          className={`${parsed.bg} text-slate-900 rounded-xl border-2 border-slate-900 px-4 py-3 text-center space-y-1`}
+                        >
+                          <div className="text-4xl leading-none">{parsed.emoji}</div>
+                          <p className="text-xs font-black tracking-tight">
+                            {parsed.label}
+                          </p>
+                        </div>
+                      ) : parsed.type === "gif" ? (
+                        <div className="space-y-1">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={parsed.url}
+                            alt={parsed.label}
+                            className="rounded-xl border border-slate-400 max-h-48 w-auto object-cover bg-slate-100"
+                          />
+                          <p className="text-[10px] font-bold opacity-80">{parsed.label}</p>
+                        </div>
                       ) : (
                         <p className="whitespace-pre-line font-medium leading-relaxed">
-                          {msg.plaintext}
+                          {parsed.text}
                         </p>
                       )}
                     </div>
@@ -611,16 +808,123 @@ export default function ChatTab({
             <div ref={bottomRef} />
           </div>
 
+          {/* Floating Sticker / GIF Picker Tray */}
+          {pickerMode !== "none" && (
+            <div className="border-t-2 border-slate-900 bg-amber-50 p-3 space-y-2.5 max-h-56 overflow-y-auto">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-black">
+                  {pickerMode === "stickers"
+                    ? "🎭 Tap a Trip Sticker (E2EE Encrypted)"
+                    : "🎞️ Tap a GIF or Paste Any GIF Link"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPickerMode("none")}
+                  className="p-1 rounded-lg border border-slate-400 bg-white hover:bg-slate-100"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {pickerMode === "stickers" ? (
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                  {TRIP_STICKERS.map((st) => (
+                    <button
+                      key={st.label}
+                      type="button"
+                      disabled={sending}
+                      onClick={() => handleSendSticker(st)}
+                      className={`${st.bg} border-2 border-slate-900 rounded-xl p-2 text-center hover:scale-105 transition cursor-pointer`}
+                    >
+                      <div className="text-2xl">{st.emoji}</div>
+                      <p className="text-[10px] font-extrabold text-slate-900 leading-tight mt-0.5">
+                        {st.label}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="flex gap-1.5">
+                    <input
+                      className="nb-input flex-1 text-xs"
+                      placeholder="Paste any https://...gif URL..."
+                      value={customGifUrl}
+                      onChange={(e) => setCustomGifUrl(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      disabled={sending || !customGifUrl.trim()}
+                      onClick={() => handleSendGif(customGifUrl, "Custom GIF")}
+                      className="nb-btn bg-slate-900 text-white px-3 py-1 text-xs"
+                    >
+                      Send GIF
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {CURATED_GIFS.map((g) => (
+                      <button
+                        key={g.label}
+                        type="button"
+                        disabled={sending}
+                        onClick={() => handleSendGif(g.url, g.label)}
+                        className="rounded-xl border-2 border-slate-900 overflow-hidden bg-white hover:opacity-90 text-left cursor-pointer"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={g.url}
+                          alt={g.label}
+                          className="w-full h-20 object-cover bg-slate-200"
+                        />
+                        <p className="text-[10px] font-extrabold px-1.5 py-1 truncate">
+                          {g.label}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <form
             onSubmit={handleSendMessage}
-            className="p-3 border-t-2 border-slate-900 bg-white flex gap-2"
+            className="p-3 border-t-2 border-slate-900 bg-white flex items-center gap-1.5"
           >
+            <button
+              type="button"
+              title="Send Trip Sticker"
+              onClick={() =>
+                setPickerMode((m) => (m === "stickers" ? "none" : "stickers"))
+              }
+              className={`nb-btn p-2 text-xs ${
+                pickerMode === "stickers"
+                  ? "bg-amber-300 text-slate-900"
+                  : "bg-slate-100 text-slate-800"
+              }`}
+            >
+              <Smile className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              title="Send GIF"
+              onClick={() => setPickerMode((m) => (m === "gifs" ? "none" : "gifs"))}
+              className={`nb-btn px-2 py-2 text-[11px] font-black inline-flex items-center gap-1 ${
+                pickerMode === "gifs"
+                  ? "bg-[#7c3aed] text-white"
+                  : "bg-slate-100 text-slate-800"
+              }`}
+            >
+              <Film className="w-3.5 h-3.5" /> GIF
+            </button>
+
             <input
-              className="nb-input flex-1 text-sm"
+              className="nb-input flex-1 text-sm min-w-0"
               placeholder={
                 activeRoom === "group"
-                  ? "Message the squad (AES-256 encrypted)..."
-                  : `Private message to ${activePeer?.display_name || "friend"}...`
+                  ? "Message squad (AES-256)..."
+                  : `Private DM to ${activePeer?.display_name || "friend"}...`
               }
               value={draftText}
               onChange={(e) => setDraftText(e.target.value)}
@@ -628,7 +932,7 @@ export default function ChatTab({
             <button
               type="submit"
               disabled={sending || !draftText.trim() || !myMember}
-              className="nb-btn bg-[#ff6b35] text-white px-4 text-xs inline-flex items-center gap-1.5"
+              className="nb-btn bg-[#ff6b35] text-white px-3.5 py-2 text-xs inline-flex items-center gap-1.5 shrink-0"
             >
               <Send className="w-3.5 h-3.5" />
               Send

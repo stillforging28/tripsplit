@@ -29,9 +29,32 @@ import ChatTab from "@/components/ChatTab";
 import MemoriesTab from "@/components/MemoriesTab";
 import BuddyDrawer from "@/components/BuddyDrawer";
 import GameTour, { type TourStep } from "@/components/GameTour";
-import type { Expense, Stop, Trip, TripMember } from "@/types/database";
+import type { Expense, Stop, Trip, TripMember, TripMessage } from "@/types/database";
 
 type TabId = "route" | "expenses" | "members" | "chat" | "photos" | "settle";
+
+function playSubtlePing() {
+  if (typeof window === "undefined") return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(880, ctx.currentTime);
+    gain.gain.setValueAtTime(0.06, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.18);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.18);
+  } catch {
+    // Ignore autoplay restrictions
+  }
+}
 
 function TripWorkspaceContent() {
   const params = useParams<{ id: string }>();
@@ -47,17 +70,39 @@ function TripWorkspaceContent() {
   const [copiedType, setCopiedType] = useState<"code" | "link" | null>(null);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [tourReplay, setTourReplay] = useState(0);
+  const [unreadByRoom, setUnreadByRoom] = useState<Record<string, number>>({});
 
   const [trip, setTrip] = useState<Trip | null>(null);
   const [members, setMembers] = useState<TripMember[]>([]);
   const [stops, setStops] = useState<Stop[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
 
-  // High-concurrency guards: prevent overlapping fetches & Realtime storms
+  // Refs for Realtime notification callbacks without reconnecting channels
   const inFlightRef = useRef(false);
   const queuedRef = useRef(false);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastFetchedAtRef = useRef(0);
+  const tabRef = useRef<TabId>(tab);
+  const membersRef = useRef<TripMember[]>(members);
+  const currentUserIdRef = useRef<string | null>(currentUserId);
+
+  tabRef.current = tab;
+  membersRef.current = members;
+  currentUserIdRef.current = currentUserId;
+
+  const totalUnreadChat = useMemo(
+    () => Object.values(unreadByRoom).reduce((sum, n) => sum + n, 0),
+    [unreadByRoom]
+  );
+
+  const handleRoomRead = useCallback((roomKey: string) => {
+    setUnreadByRoom((prev) => {
+      if (!prev[roomKey]) return prev;
+      const next = { ...prev };
+      delete next[roomKey];
+      return next;
+    });
+  }, []);
 
   // Full 9-step interactive walkthrough — auto-switches tabs as you tap Next!
   const workspaceTourSteps = useMemo<TourStep[]>(
@@ -85,16 +130,16 @@ function TripWorkspaceContent() {
       },
       {
         target: "ws-tab-chat",
-        title: "4. AES-256 Encrypted Chat & Auto Reminders 🔒",
+        title: "4. AES-256 Chat, Stickers, GIFs & Alerts 🔒",
         description:
-          "Chat in the Group or private 1-on-1 DMs — encrypted in your browser before saving! Even set Daily/Weekly/Off payment reminders locally.",
+          "Chat with Trip Stickers & GIFs in Group or 1-on-1 DMs — encrypted locally! Group alerts ping everyone; DM alerts ping ONLY the recipient.",
         onEnter: () => setTab("chat"),
       },
       {
         target: "ws-tab-photos",
-        title: "5. Trip Camera & Auto-Folder Vault 📸",
+        title: "5. Shared Squad Camera & Auto-Folder 📸",
         description:
-          "Click photos straight into an auto-created Trip Folder on your device (or download as .zip) — 100% private on-device storage, zero cloud uploads!",
+          "Click photos (with Front/Rear flip & rotate!) to auto-sync across EVERY member's device & linked folder — deleting removes it everywhere!",
         onEnter: () => setTab("photos"),
       },
       {
@@ -129,7 +174,7 @@ function TripWorkspaceContent() {
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3500);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3800);
   }, []);
 
   const fetchAll = useCallback(async () => {
@@ -238,6 +283,58 @@ function TripWorkspaceContent() {
         { event: "*", schema: "public", table: "expenses", filter: `trip_id=eq.${tripId}` },
         scheduleRealtimeRefresh
       )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "trip_messages", filter: `trip_id=eq.${tripId}` },
+        (payload) => {
+          const msg = payload.new as TripMessage;
+          const myMember = membersRef.current.find(
+            (m) => m.user_id === currentUserIdRef.current
+          );
+          if (!myMember) return;
+
+          // Ignore messages sent by myself
+          if (msg.sender_member_id && msg.sender_member_id === myMember.id) return;
+
+          const isGroup = msg.recipient_member_id === null;
+          const isDmForMe = msg.recipient_member_id === myMember.id;
+
+          // DM for someone else? Stay 100% silent!
+          if (!isGroup && !isDmForMe) return;
+
+          const senderName = msg.is_system_reminder
+            ? "Buddy Reminder 🤖"
+            : membersRef.current.find((m) => m.id === msg.sender_member_id)?.display_name ||
+              "Squad Member";
+
+          const roomKey = isGroup ? "group" : msg.sender_member_id || "group";
+
+          setUnreadByRoom((prev) => ({
+            ...prev,
+            [roomKey]: (prev[roomKey] || 0) + 1,
+          }));
+
+          const alertText = isGroup
+            ? `💬 Group Chat: New message from ${senderName}`
+            : `🔒 Private DM from ${senderName}`;
+
+          playSubtlePing();
+          if (tabRef.current !== "chat") {
+            showToast(alertText);
+          }
+
+          if (
+            typeof window !== "undefined" &&
+            "Notification" in window &&
+            Notification.permission === "granted" &&
+            (document.hidden || tabRef.current !== "chat")
+          ) {
+            new Notification("TripSplit × Buddy", {
+              body: alertText,
+            });
+          }
+        }
+      )
       .subscribe();
 
     return () => {
@@ -245,7 +342,7 @@ function TripWorkspaceContent() {
       window.removeEventListener("focus", onFocus);
       supabase.removeChannel(channel);
     };
-  }, [fetchAll, scheduleRealtimeRefresh, supabase, tripId]);
+  }, [fetchAll, scheduleRealtimeRefresh, showToast, supabase, tripId]);
 
   const balances = useMemo(() => {
     try {
@@ -411,7 +508,7 @@ function TripWorkspaceContent() {
             { id: "route", label: `Route (${stops.length})`, icon: <Compass className="w-4 h-4" /> },
             { id: "expenses", label: `Expenses (${expenses.length})`, icon: <Receipt className="w-4 h-4" /> },
             { id: "members", label: `Members (${members.length})`, icon: <Users className="w-4 h-4" /> },
-            { id: "chat", label: "Encrypted Chat", icon: <MessageSquareLock className="w-4 h-4" /> },
+            { id: "chat", label: "Encrypted Chat", icon: <MessageSquareLock className="w-4 h-4" />, badge: totalUnreadChat },
             { id: "photos", label: "Photos", icon: <Camera className="w-4 h-4" /> },
             { id: "settle", label: "Settle & Report", icon: <BarChart3 className="w-4 h-4" /> },
           ].map((t) => (
@@ -427,6 +524,11 @@ function TripWorkspaceContent() {
             >
               {t.icon}
               {t.label}
+              {"badge" in t && (t.badge ?? 0) > 0 && tab !== "chat" && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black leading-none">
+                  {t.badge}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -482,13 +584,21 @@ function TripWorkspaceContent() {
             currentUserId={currentUserId}
             isAdmin={isAdmin}
             tone={tone}
+            unreadByRoom={unreadByRoom}
+            onRoomRead={handleRoomRead}
             onRefresh={fetchAll}
             onToast={showToast}
           />
         )}
 
         {tab === "photos" && (
-          <MemoriesTab trip={trip} stops={stops} onToast={showToast} />
+          <MemoriesTab
+            trip={trip}
+            stops={stops}
+            members={members}
+            currentUserId={currentUserId}
+            onToast={showToast}
+          />
         )}
 
         {tab === "settle" && (
