@@ -43,6 +43,18 @@ const QUICK_CITIES = [
   "Kedarnath",
 ];
 
+// Converts UTC ISO timestamp to local YYYY-MM-DDTHH:mm for datetime-local inputs (prevents +5:30 IST shift)
+function toLocalDateTimeInput(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${y}-${m}-${day}T${hh}:${mm}`;
+}
+
 function buildFullGoogleMapsUrl(stops: Stop[]): string | null {
   if (stops.length === 0) return null;
   if (stops.length === 1) {
@@ -53,7 +65,6 @@ function buildFullGoogleMapsUrl(stops: Stop[]): string | null {
 
   const origin = encodeURIComponent(stops[0].name);
   const destination = encodeURIComponent(stops[stops.length - 1].name);
-  // Google Maps URLs support up to 9 intermediate waypoints cleanly
   const midStops = stops.slice(1, -1).slice(0, 9);
   const waypointsParam =
     midStops.length > 0
@@ -102,7 +113,6 @@ export default function RouteTab({
   const supabase = useMemo(() => createClient(), []);
   const isClosed = tripStatus === "closed";
 
-  // Modal / Form state
   const [formOpen, setFormOpen] = useState(false);
   const [editingStop, setEditingStop] = useState<Stop | null>(null);
   const [targetOrderIndex, setTargetOrderIndex] = useState<number>(1000);
@@ -134,8 +144,8 @@ export default function RouteTab({
     setTargetOrderIndex(stop.order_index);
     setName(stop.name);
     setTravelMode(stop.travel_mode_from_prev);
-    setArrivalAt(stop.arrival_at ? stop.arrival_at.slice(0, 16) : "");
-    setDepartureAt(stop.departure_at ? stop.departure_at.slice(0, 16) : "");
+    setArrivalAt(stop.arrival_at ? toLocalDateTimeInput(stop.arrival_at) : "");
+    setDepartureAt(stop.departure_at ? toLocalDateTimeInput(stop.departure_at) : "");
     setDurationMins(stop.duration_mins != null ? String(stop.duration_mins) : "");
     setNotes(stop.notes || "");
     setFormOpen(true);
@@ -415,7 +425,6 @@ export default function RouteTab({
         ) : (
           stops.map((stop, idx) => (
             <div key={stop.id}>
-              {/* Travel Leg Selector + Leg Google Maps Link + Mid-Route Insertion */}
               {idx > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pl-5 py-2 border-l-4 border-dashed border-slate-400 ml-5">
                   <div className="flex flex-wrap items-center gap-2">
@@ -462,7 +471,6 @@ export default function RouteTab({
                 </div>
               )}
 
-              {/* Stop Card */}
               <div className="nb-card p-3.5 flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3">
                   <div className="w-8 h-8 rounded-full bg-[#ff6b35] text-white font-extrabold text-sm flex items-center justify-center border-2 border-slate-900 shrink-0 mt-0.5">
@@ -557,7 +565,7 @@ export default function RouteTab({
         )}
       </div>
 
-      {/* Automatic Full Journey Google Maps Launcher (Right below the itinerary!) */}
+      {/* Automatic Full Journey Google Maps Launcher */}
       {fullMapsUrl && (
         <div className="nb-card p-5 bg-gradient-to-br from-blue-50 via-white to-emerald-50 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -584,7 +592,6 @@ export default function RouteTab({
             </a>
           </div>
 
-          {/* Route Trail Preview */}
           <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200 text-xs font-bold text-slate-700">
             {stops.map((s, i) => (
               <span key={s.id} className="inline-flex items-center gap-1.5">

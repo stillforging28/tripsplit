@@ -534,7 +534,7 @@ export default function ChatTab({
             <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0" />
             <div>
               <h2 className="font-extrabold text-sm sm:text-base">
-                End-to-End Encrypted Trip Chat (AES-256-GCM) 🔒
+                "Encrypted Trip Chat (AES-256-GCM) 🔒"
               </h2>
               <p className="text-[11px] font-semibold text-slate-600">
                 Supports Text, Stickers &amp; GIFs • Group alerts notify everyone • DM alerts notify ONLY the recipient!
@@ -717,7 +717,7 @@ export default function ChatTab({
                 <p className="text-[10px] font-bold text-emerald-700">
                   {activeRoom === "group"
                     ? "🔒 Shared Trip AES-256 Key • Notifies all members"
-                    : "🔒 Private 2-Person AES-256 Key • Notifies only this person"}
+                    : "🔒 Encrypted 1-on-1 DM (AES-256-GCM) • Notifies only this person"}
                 </p>
               </div>
             </div>

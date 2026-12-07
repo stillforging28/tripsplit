@@ -39,6 +39,21 @@ const CATEGORIES: { value: ExpenseCategory; label: string; emoji: string }[] = [
   { value: "other", label: "Other", emoji: "📦" },
 ];
 
+function getLocalTodayISO(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function getClampedToday(startDate: string, endDate: string): string {
+  const today = getLocalTodayISO();
+  if (startDate && today < startDate) return startDate;
+  if (endDate && today > endDate) return endDate;
+  return today;
+}
+
 function formatNameList(names: string[]): string {
   if (names.length === 0) return "";
   if (names.length === 1) return names[0];
@@ -56,7 +71,6 @@ function buildExpenseExplanation(
   const total = Number(exp.amount_paise);
   const hasMultiPayers = Array.isArray(exp.payers) && exp.payers.length > 0;
 
-  // Compute per-member net effect on THIS single bill: paid - share
   const shareHereMap = new Map<string, number>();
   splits.forEach((s) => shareHereMap.set(s.member_id, Number(s.share_paise)));
 
@@ -157,7 +171,6 @@ export default function ExpensesTab({
     [members, currentUserId]
   );
 
-  // Cash + UPI Planning Pool (UI heuristic only)
   const poolStats = useMemo(() => {
     const totalUpiBudget = members.reduce((s, m) => s + Number(m.budget_upi_paise || 0), 0);
     const totalCashBudget = members.reduce((s, m) => s + Number(m.budget_cash_paise || 0), 0);
@@ -189,12 +202,14 @@ export default function ExpensesTab({
     };
   }, [members, expenses]);
 
-  // Add Expense Form State
+  // Add Expense Form State (defaults to today clamped within trip dates)
   const [formOpen, setFormOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [amountStr, setAmountStr] = useState("");
   const [category, setCategory] = useState<ExpenseCategory>("food");
-  const [expenseDate, setExpenseDate] = useState(trip.start_date);
+  const [expenseDate, setExpenseDate] = useState(() =>
+    getClampedToday(trip.start_date, trip.end_date)
+  );
 
   // Single vs Multi-Payer State
   const [multiPayer, setMultiPayer] = useState(false);
@@ -224,16 +239,27 @@ export default function ExpensesTab({
     [members, expenseDate, isFixedUpfront]
   );
 
+  // Stable key prevents background realtime refreshes from resetting manual checkboxes
+  const eligibleKey = useMemo(
+    () =>
+      eligibilityList
+        .filter((e) => e.eligible)
+        .map((e) => e.memberId)
+        .join(","),
+    [eligibilityList]
+  );
+
   useEffect(() => {
-    if (!formOpen) return;
-    setSelectedIds(eligibilityList.filter((e) => e.eligible).map((e) => e.memberId));
-  }, [formOpen, expenseDate, isFixedUpfront, eligibilityList]);
+    if (formOpen) {
+      setSelectedIds(eligibleKey ? eligibleKey.split(",") : []);
+    }
+  }, [formOpen, eligibleKey]);
 
   function openAddModal() {
     setTitle("");
     setAmountStr("");
     setCategory("food");
-    setExpenseDate(trip.start_date);
+    setExpenseDate(getClampedToday(trip.start_date, trip.end_date));
     setPaidById(myMember?.id || members[0]?.id || "");
     setMultiPayer(false);
     setMultiPayerIds([]);
@@ -383,7 +409,7 @@ export default function ExpensesTab({
 
   return (
     <div className="space-y-5">
-      {/* 1. Live Running Net Balances Strip (with Paid - Share breakdown!) */}
+      {/* 1. Live Running Net Balances Strip */}
       <div className="nb-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div>
@@ -549,7 +575,6 @@ export default function ExpensesTab({
             </div>
           </div>
 
-          {/* Category Pills */}
           <div>
             <label className="block text-xs font-bold mb-1.5">Category</label>
             <div className="flex flex-wrap gap-1.5">
@@ -686,7 +711,6 @@ export default function ExpensesTab({
             )}
           </div>
 
-          {/* Upfront Fixed Toggle + Split Type */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-200">
             <label className="inline-flex items-center gap-2 text-xs font-bold cursor-pointer">
               <input
@@ -714,7 +738,6 @@ export default function ExpensesTab({
             </div>
           </div>
 
-          {/* Participant Checklist */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <label className="text-xs font-extrabold">
@@ -801,7 +824,7 @@ export default function ExpensesTab({
         </form>
       )}
 
-      {/* 4. Expenses Feed (Crystal-Clear Breakdown + Plain-English Explanation!) */}
+      {/* 4. Expenses Feed */}
       <div className="space-y-3">
         {expenses.length === 0 ? (
           <div className="nb-card p-8 text-center text-slate-600">
@@ -881,7 +904,6 @@ export default function ExpensesTab({
                       • {exp.expense_date} • {exp.split_type === "equal" ? "Equal" : "Exact"} split
                     </p>
 
-                    {/* Clear Share Breakdown Chips */}
                     <div className="flex flex-wrap gap-1.5 pt-0.5">
                       {splits.map((s) => {
                         const name = memberMap.get(s.member_id)?.display_name || "?";
@@ -930,7 +952,6 @@ export default function ExpensesTab({
                   </div>
                 </div>
 
-                {/* Short Auto-Generated Plain-English Split Summary */}
                 <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 flex items-start gap-2 text-[11px] text-slate-700 leading-relaxed">
                   <Info className="w-3.5 h-3.5 text-[#7c3aed] shrink-0 mt-0.5" />
                   <div>

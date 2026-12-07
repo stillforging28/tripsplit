@@ -11,6 +11,21 @@ function sanitizeIntegerInput(raw: string): string {
   return raw.replace(/[^0-9]/g, "");
 }
 
+function getLocalTodayISO(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function getClampedToday(startDate: string, endDate: string): string {
+  const today = getLocalTodayISO();
+  if (startDate && today < startDate) return startDate;
+  if (endDate && today > endDate) return endDate;
+  return today;
+}
+
 interface MembersTabProps {
   trip: Trip;
   members: TripMember[];
@@ -44,7 +59,6 @@ export default function MembersTab({
     [members, currentUserId]
   );
 
-  // My Budget State (stored in whole rupees in UI, converted cleanly to paise on save)
   const [myUpi, setMyUpi] = useState(
     myMember ? String(Math.round(Number(myMember.budget_upi_paise || 0) / 100)) : "0"
   );
@@ -53,16 +67,17 @@ export default function MembersTab({
   );
   const [savingBudget, setSavingBudget] = useState(false);
 
-  // Sync inputs whenever fresh DB data loads
   useEffect(() => {
     if (!myMember) return;
     setMyUpi(String(Math.round(Number(myMember.budget_upi_paise || 0) / 100)));
     setMyCash(String(Math.round(Number(myMember.budget_cash_paise || 0) / 100)));
   }, [myMember]);
 
-  // Add Friend Manually (Admin)
+  // Add Friend Manually (defaults to today clamped inside trip dates)
   const [newName, setNewName] = useState("");
-  const [newJoinDate, setNewJoinDate] = useState(trip.start_date);
+  const [newJoinDate, setNewJoinDate] = useState(() =>
+    getClampedToday(trip.start_date, trip.end_date)
+  );
   const [addingFriend, setAddingFriend] = useState(false);
 
   async function handleSaveMyBudget(e: React.FormEvent) {
@@ -104,6 +119,7 @@ export default function MembersTab({
       if (error) throw error;
       onToast(`Added "${newName.trim()}" to the squad!`);
       setNewName("");
+      setNewJoinDate(getClampedToday(trip.start_date, trip.end_date));
       await onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Failed to add member");
@@ -133,7 +149,6 @@ export default function MembersTab({
 
   return (
     <div className="space-y-5">
-      {/* Top Row: My Budget + Admin Add Friend */}
       <div className="grid md:grid-cols-2 gap-4">
         {myMember && !isClosed && (
           <form onSubmit={handleSaveMyBudget} className="nb-card p-4 space-y-3">
@@ -214,7 +229,6 @@ export default function MembersTab({
         )}
       </div>
 
-      {/* Squad Roster */}
       <div className="nb-card p-4 space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="font-extrabold text-base">Trip Squad ({members.length}) 👥</h2>
@@ -263,7 +277,6 @@ export default function MembersTab({
                   </span>
                 </div>
 
-                {/* Join / Leave Dates */}
                 <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200 text-xs">
                   <div>
                     <label className="text-[10px] font-bold text-slate-500 flex items-center gap-1 mb-0.5">

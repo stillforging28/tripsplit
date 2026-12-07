@@ -22,6 +22,17 @@ import { matchPresetCity } from "@/lib/geo/presets";
 import GameTour, { type TourStep } from "@/components/GameTour";
 import type { Trip } from "@/types/database";
 
+const CURRENCIES = [
+  { code: "INR", label: "INR (₹) — Indian Rupee" },
+  { code: "USD", label: "USD ($) — US Dollar" },
+  { code: "EUR", label: "EUR (€) — Euro" },
+  { code: "GBP", label: "GBP (£) — British Pound" },
+  { code: "AED", label: "AED (د.إ) — UAE Dirham" },
+  { code: "THB", label: "THB (฿) — Thai Baht" },
+  { code: "SGD", label: "SGD (S$) — Singapore Dollar" },
+  { code: "JPY", label: "JPY (¥) — Japanese Yen" },
+];
+
 const HOME_TOUR_STEPS: TourStep[] = [
   {
     target: "home-name",
@@ -43,6 +54,15 @@ const HOME_TOUR_STEPS: TourStep[] = [
   },
 ];
 
+function getLocalDateISO(offsetDays = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 function extractJoinCode(raw: string): string {
   const trimmed = raw.trim();
   const urlMatch = trimmed.match(/[?&]join=([A-Za-z0-9]{6})/i);
@@ -50,12 +70,17 @@ function extractJoinCode(raw: string): string {
   return trimmed.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase();
 }
 
+function getTripCurrency(t: Trip): string | null {
+  const row = t as Trip & { base_currency?: string; currency?: string };
+  return row.base_currency || row.currency || null;
+}
+
 function HomeContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const supabase = useMemo(() => createClient(), []);
 
-  const [displayName, setDisplayName] = useState("Dev");
+  const [displayName, setDisplayName] = useState("");
   const [recentTrips, setRecentTrips] = useState<Trip[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -64,11 +89,12 @@ function HomeContent() {
   const [tripName, setTripName] = useState("");
   const [origin, setOrigin] = useState("Delhi");
   const [destination, setDestination] = useState("Udaipur");
-  const [startDate, setStartDate] = useState("2026-12-07");
-  const [endDate, setEndDate] = useState("2026-12-12");
+  const [baseCurrency, setBaseCurrency] = useState("INR");
+  const [startDate, setStartDate] = useState(() => getLocalDateISO(0));
+  const [endDate, setEndDate] = useState(() => getLocalDateISO(5));
 
   const [joinCode, setJoinCode] = useState("");
-  const [joinDate, setJoinDate] = useState("2026-12-07");
+  const [joinDate, setJoinDate] = useState(() => getLocalDateISO(0));
 
   const loadRecentTrips = useCallback(async () => {
     try {
@@ -141,7 +167,7 @@ function HomeContent() {
         p_destination: destination.trim(),
         p_start_date: startDate,
         p_end_date: endDate,
-        p_currency: "INR",
+        p_currency: baseCurrency,
         p_display_name: name,
       });
       if (rpcErr || !tripId) throw new Error(rpcErr?.message || "Failed to create trip");
@@ -204,15 +230,24 @@ function HomeContent() {
     }
   }
 
-  async function handleDeleteTrip(e: React.MouseEvent, id: string) {
+  async function handleDeleteTrip(e: React.MouseEvent, tripToDelete: Trip) {
     e.preventDefault();
     e.stopPropagation();
-    const { error: delErr } = await supabase.from("trips").delete().eq("id", id);
+
+    const confirmed = window.confirm(
+      `Delete "${tripToDelete.name}" permanently? All stops, expenses, chat & photos in this trip will be removed.`
+    );
+    if (!confirmed) return;
+
+    const { error: delErr } = await supabase
+      .from("trips")
+      .delete()
+      .eq("id", tripToDelete.id);
     if (delErr) {
       setError(delErr.message);
       return;
     }
-    setRecentTrips((prev) => prev.filter((t) => t.id !== id));
+    setRecentTrips((prev) => prev.filter((t) => t.id !== tripToDelete.id));
   }
 
   return (
@@ -237,7 +272,7 @@ function HomeContent() {
             </h1>
             <p className="text-sm md:text-base text-slate-700 font-medium">
               Collaborative routes, multi-payer splitting, automatic late-joiner fairness,
-              end-to-end encrypted chat &amp; auto-PDF reports — zero signup required!
+              encrypted chat &amp; auto-PDF reports — zero signup required!
             </p>
           </div>
 
@@ -285,15 +320,31 @@ function HomeContent() {
             <h2 className="font-extrabold text-lg">Start a New Trip</h2>
           </div>
 
-          <div>
-            <label className="block text-xs font-bold mb-1">Trip Name</label>
-            <input
-              className="nb-input w-full text-sm"
-              placeholder="e.g., Goa Gang 2026 / Kedarnath Yatra"
-              value={tripName}
-              onChange={(e) => setTripName(e.target.value)}
-              required
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold mb-1">Trip Name</label>
+              <input
+                className="nb-input w-full text-sm"
+                placeholder="e.g., Goa Gang 2026 / Kedarnath Yatra"
+                value={tripName}
+                onChange={(e) => setTripName(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">Base Currency</label>
+              <select
+                className="nb-input w-full text-sm font-bold"
+                value={baseCurrency}
+                onChange={(e) => setBaseCurrency(e.target.value)}
+              >
+                {CURRENCIES.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.code}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2">
@@ -324,7 +375,11 @@ function HomeContent() {
                 type="date"
                 className="nb-input w-full text-sm"
                 value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
+                onChange={(e) => {
+                  const nextStart = e.target.value;
+                  setStartDate(nextStart);
+                  if (endDate && nextStart > endDate) setEndDate(nextStart);
+                }}
                 required
               />
             </div>
@@ -334,6 +389,7 @@ function HomeContent() {
                 type="date"
                 className="nb-input w-full text-sm"
                 value={endDate}
+                min={startDate}
                 onChange={(e) => setEndDate(e.target.value)}
                 required
               />
@@ -413,7 +469,7 @@ function HomeContent() {
                   <button
                     type="button"
                     title="Delete Trip"
-                    onClick={(e) => handleDeleteTrip(e, t.id)}
+                    onClick={(e) => handleDeleteTrip(e, t)}
                     className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-rose-100 text-rose-600 shrink-0"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -423,6 +479,11 @@ function HomeContent() {
                 <div className="flex items-center justify-between text-xs font-mono pt-2 border-t border-slate-200">
                   <div className="flex items-center gap-1.5">
                     <span>{t.join_code}</span>
+                    {getTripCurrency(t) && (
+  <span className="text-[10px] font-bold bg-amber-100 border border-slate-400 px-1.5 py-0.5 rounded">
+    {getTripCurrency(t)}
+  </span>
+)}
                     {t.status === "closed" && (
                       <span className="font-sans text-[10px] font-extrabold bg-slate-900 text-white px-2 py-0.5 rounded-full">
                         🔒 Closed

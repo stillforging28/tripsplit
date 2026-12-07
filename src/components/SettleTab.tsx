@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
   Award,
@@ -66,12 +66,35 @@ export default function SettleTab({
   const supabase = useMemo(() => createClient(), []);
   const copy = TONE_COPY[tone];
   const isClosed = trip.status === "closed";
+  const paidStorageKey = `tripsplit_paid_${trip.id}`;
 
   const [closing, setClosing] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const [justClosed, setJustClosed] = useState(false);
   const [markedDone, setMarkedDone] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Hydrate persisted "Mark Paid" state across refreshes
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(paidStorageKey);
+      setMarkedDone(raw ? JSON.parse(raw) : {});
+    } catch {
+      setMarkedDone({});
+    }
+  }, [paidStorageKey]);
+
+  function toggleMarkedPaid(key: string) {
+    setMarkedDone((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem(paidStorageKey, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  }
 
   const memberMap = useMemo(() => {
     const map = new Map<string, TripMember>();
@@ -297,7 +320,7 @@ export default function SettleTab({
         )}
       </div>
 
-      {/* AUTO-GENERATED FINAL REPORT (Auto-downloads PDF on trip close!) */}
+      {/* AUTO-GENERATED FINAL REPORT */}
       {isClosed && (
         <TripReportCard
           trip={trip}
@@ -408,9 +431,7 @@ export default function SettleTab({
                     </button>
 
                     <button
-                      onClick={() =>
-                        setMarkedDone((prev) => ({ ...prev, [key]: !prev[key] }))
-                      }
+                      onClick={() => toggleMarkedPaid(key)}
                       className={`nb-btn px-3 py-1.5 text-xs inline-flex items-center gap-1 ${
                         done
                           ? "bg-emerald-500 text-white"
