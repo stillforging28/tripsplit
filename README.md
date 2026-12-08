@@ -7,6 +7,18 @@
 
 ---
 
+## 📸 Screenshots
+
+| Live Balances, Edit Bills & Split Breakdown | Encrypted Chat (Stickers, GIFs & Buddy Reminders) |
+| :---: | :---: |
+| ![Expenses & Split Breakdown](public/screenshots/expenses.png) | ![Encrypted Chat](public/screenshots/chat.png) |
+
+| Shared Squad Photo Vault & Auto-Folder | Optimal Settlement & Analytics |
+| :---: | :---: |
+| ![Shared Photo Vault](public/screenshots/photos.png) | ![Settlement & Charts](public/screenshots/settle.png) |
+
+---
+
 ## ✨ Core Features
 
 - **Multi-Stop Collaborative Itinerary & Google Maps:** Add, edit, reorder, and insert mid-route stops with optimistic concurrency (`version` locking), plus 1-click full multi-stop and per-leg Google Maps navigation links.
