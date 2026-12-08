@@ -20,6 +20,7 @@ import {
 import { createClient } from "@/lib/supabase/client";
 import { ensureAnonymousSession } from "@/lib/supabase/auth";
 import { computeBalances } from "@/lib/math/settle";
+import { applySettlements, type TripSettlement } from "@/lib/math/currency";
 import { TONE_COPY, type ToneMode } from "@/lib/copy/tone";
 import RouteTab from "@/components/RouteTab";
 import ExpensesTab from "@/components/ExpensesTab";
@@ -76,8 +77,8 @@ function TripWorkspaceContent() {
   const [members, setMembers] = useState<TripMember[]>([]);
   const [stops, setStops] = useState<Stop[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [settlements, setSettlements] = useState<TripSettlement[]>([]);
 
-  // Refs for Realtime notification callbacks without reconnecting channels
   const inFlightRef = useRef(false);
   const queuedRef = useRef(false);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -86,9 +87,11 @@ function TripWorkspaceContent() {
   const membersRef = useRef<TripMember[]>(members);
   const currentUserIdRef = useRef<string | null>(currentUserId);
 
-  tabRef.current = tab;
-  membersRef.current = members;
-  currentUserIdRef.current = currentUserId;
+  useEffect(() => {
+    tabRef.current = tab;
+    membersRef.current = members;
+    currentUserIdRef.current = currentUserId;
+  }, [tab, members, currentUserId]);
 
   const totalUnreadChat = useMemo(
     () => Object.values(unreadByRoom).reduce((sum, n) => sum + n, 0),
@@ -104,21 +107,20 @@ function TripWorkspaceContent() {
     });
   }, []);
 
-  // Full 9-step interactive walkthrough — auto-switches tabs as you tap Next!
   const workspaceTourSteps = useMemo<TourStep[]>(
     () => [
       {
         target: "ws-tab-route",
         title: "1. Multi-Stop Route & Google Maps 🧭",
         description:
-          "Add stops, reorder legs, insert mid-route detours, and scroll down to launch the complete multi-stop journey directly in Google Maps!",
+          "Add stops, reorder legs, insert mid-route detours, and launch the complete multi-stop journey directly in Google Maps!",
         onEnter: () => setTab("route"),
       },
       {
         target: "ws-tab-expenses",
-        title: "2. Live Balances & Multi-Payer Bills 💸",
+        title: "2. Live Balances, Edit Bills & Settled Ticks 💸",
         description:
-          "Log single or multi-payer expenses (e.g., Aman ₹200 + Neha ₹600 = ₹800), read plain-English split explanations, and track your 15% safety pool!",
+          "Log or edit single & multi-payer bills, read plain-English explanations, and see green Settled ticks automatically update as people pay!",
         onEnter: () => setTab("expenses"),
       },
       {
@@ -130,23 +132,23 @@ function TripWorkspaceContent() {
       },
       {
         target: "ws-tab-chat",
-        title: "4. AES-256 Chat, Stickers, GIFs & Alerts 🔒",
+        title: "4. Encrypted Chat, Stickers, GIFs & Alerts 🔒",
         description:
-          "Chat with Trip Stickers & GIFs in Group or 1-on-1 DMs — encrypted locally! Group alerts ping everyone; DM alerts ping ONLY the recipient.",
+          "Chat with Trip Stickers & GIFs in Group or 1-on-1 DMs — encrypted at rest (AES-256-GCM) with DM-isolated database RLS!",
         onEnter: () => setTab("chat"),
       },
       {
         target: "ws-tab-photos",
         title: "5. Shared Squad Camera & Auto-Folder 📸",
         description:
-          "Click photos (with Front/Rear flip & rotate!) to auto-sync across EVERY member's device & linked folder — deleting removes it everywhere!",
+          "Click photos (with Front/Rear flip & rotate!) to auto-sync across every member's device & linked folder — deleting removes it everywhere!",
         onEnter: () => setTab("photos"),
       },
       {
         target: "ws-tab-settle",
-        title: "6. Optimal Settlement, Charts & Auto-PDF 📊",
+        title: "6. Optimal Settlement, Mark Paid & Auto-PDF 📊",
         description:
-          "See minimized Bitmask DP transfers, 3 visual spending graphs, and lock the trip when done to auto-download a clean PDF expense report!",
+          "See minimized Bitmask DP transfers, click Mark Paid to update balances live across the app, and lock the trip for an auto-PDF report!",
         onEnter: () => setTab("settle"),
       },
       {
@@ -160,13 +162,13 @@ function TripWorkspaceContent() {
         target: "ws-tone",
         title: "8. Pro vs Bakchod Mode 😎",
         description:
-          "Flip between crisp corporate English and fun Indian gang banter for settlement reminders and trip awards.",
+          "Flip between crisp professional copy and fun Indian gang banter for settlement reminders and trip awards.",
       },
       {
         target: "ws-buddy",
-        title: "9. Ask Buddy AI (Zero-Leak Privacy) ✨",
+        title: "9. Ask Buddy AI (Privacy-Scoped) ✨",
         description:
-          "Check seasonal route safety (try Kedarnath in Dec!) or speak/type private expense drafts — 100% on-device so not a single penny leaks out!",
+          "Check seasonal route safety (try Kedarnath in Dec!) or speak/type private expense drafts — financial parsing runs 100% on-device!",
       },
     ],
     []
@@ -187,76 +189,87 @@ function TripWorkspaceContent() {
 
     inFlightRef.current = true;
     try {
-      const uid = await ensureAnonymousSession();
-      setCurrentUserId(uid);
+      let shouldRun = true;
+      while (shouldRun) {
+        shouldRun = false;
 
-      const [tripRes, membersRes, stopsRes, expRes] = await Promise.all([
-        supabase.from("trips").select("*").eq("id", tripId).maybeSingle(),
-        supabase
-          .from("trip_members")
-          .select("*")
-          .eq("trip_id", tripId)
-          .order("joined_date", { ascending: true })
-          .order("created_at", { ascending: true })
-          .limit(100),
-        supabase
-          .from("stops")
-          .select("*")
-          .eq("trip_id", tripId)
-          .order("order_index", { ascending: true })
-          .order("id", { ascending: true })
-          .limit(100),
-        supabase
-          .from("expenses")
-          .select("*, expense_splits(*)")
-          .eq("trip_id", tripId)
-          .order("expense_date", { ascending: false })
-          .order("created_at", { ascending: false })
-          .limit(300),
-      ]);
+        const uid = await ensureAnonymousSession();
+        setCurrentUserId(uid);
 
-      if (tripRes.error) {
-        setError(`Supabase error: ${tripRes.error.message} (${tripRes.error.code})`);
-        return;
+        const [tripRes, membersRes, stopsRes, expRes, settleRes] = await Promise.all([
+          supabase.from("trips").select("*").eq("id", tripId).maybeSingle(),
+          supabase
+            .from("trip_members")
+            .select("*")
+            .eq("trip_id", tripId)
+            .order("joined_date", { ascending: true })
+            .order("created_at", { ascending: true })
+            .limit(100),
+          supabase
+            .from("stops")
+            .select("*")
+            .eq("trip_id", tripId)
+            .order("order_index", { ascending: true })
+            .order("id", { ascending: true })
+            .limit(100),
+          supabase
+            .from("expenses")
+            .select("*, expense_splits(*)")
+            .eq("trip_id", tripId)
+            .order("expense_date", { ascending: false })
+            .order("created_at", { ascending: false })
+            .limit(300),
+          supabase
+            .from("trip_settlements")
+            .select("*")
+            .eq("trip_id", tripId)
+            .order("created_at", { ascending: false })
+            .limit(200),
+        ]);
+
+        if (tripRes.error) {
+          setError(`Supabase error: ${tripRes.error.message} (${tripRes.error.code})`);
+        } else if (!tripRes.data) {
+          setError("Trip not found or you don't have access. Join using the trip code!");
+        } else {
+          setTrip(tripRes.data as Trip);
+          setMembers((membersRes.data as TripMember[]) || []);
+          setStops((stopsRes.data as Stop[]) || []);
+          setExpenses((expRes.data as Expense[]) || []);
+          if (!settleRes.error && settleRes.data) {
+            setSettlements(settleRes.data as TripSettlement[]);
+          }
+          setError(null);
+          lastFetchedAtRef.current = Date.now();
+        }
+
+        if (queuedRef.current) {
+          queuedRef.current = false;
+          shouldRun = true;
+        }
       }
-
-      if (!tripRes.data) {
-        setError("Trip not found or you don't have access. Join using the trip code!");
-        return;
-      }
-
-      setTrip(tripRes.data as Trip);
-      setMembers((membersRes.data as TripMember[]) || []);
-      setStops((stopsRes.data as Stop[]) || []);
-      setExpenses((expRes.data as Expense[]) || []);
-      setError(null);
-      lastFetchedAtRef.current = Date.now();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load trip");
     } finally {
       setLoading(false);
       inFlightRef.current = false;
-      if (queuedRef.current) {
-        queuedRef.current = false;
-        fetchAll();
-      }
     }
   }, [supabase, tripId]);
 
   const scheduleRealtimeRefresh = useCallback(() => {
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = setTimeout(() => {
-      fetchAll();
+      void fetchAll();
     }, 450);
   }, [fetchAll]);
 
   useEffect(() => {
     if (!tripId) return;
-    fetchAll();
+    void Promise.resolve().then(fetchAll);
 
     const onFocus = () => {
       if (Date.now() - lastFetchedAtRef.current > 3000) {
-        fetchAll();
+        void fetchAll();
       }
     };
     window.addEventListener("focus", onFocus);
@@ -285,6 +298,11 @@ function TripWorkspaceContent() {
       )
       .on(
         "postgres_changes",
+        { event: "*", schema: "public", table: "trip_settlements", filter: `trip_id=eq.${tripId}` },
+        scheduleRealtimeRefresh
+      )
+      .on(
+        "postgres_changes",
         { event: "INSERT", schema: "public", table: "trip_messages", filter: `trip_id=eq.${tripId}` },
         (payload) => {
           const msg = payload.new as TripMessage;
@@ -292,14 +310,10 @@ function TripWorkspaceContent() {
             (m) => m.user_id === currentUserIdRef.current
           );
           if (!myMember) return;
-
-          // Ignore messages sent by myself
           if (msg.sender_member_id && msg.sender_member_id === myMember.id) return;
 
           const isGroup = msg.recipient_member_id === null;
           const isDmForMe = msg.recipient_member_id === myMember.id;
-
-          // DM for someone else? Stay 100% silent!
           if (!isGroup && !isDmForMe) return;
 
           const senderName = msg.is_system_reminder
@@ -346,7 +360,7 @@ function TripWorkspaceContent() {
 
   const balances = useMemo(() => {
     try {
-      return computeBalances(
+      const raw = computeBalances(
         members.map((m) => m.id),
         expenses.map((e) => ({
           id: e.id,
@@ -359,6 +373,7 @@ function TripWorkspaceContent() {
           })),
         }))
       );
+      return applySettlements(raw, settlements);
     } catch {
       return members.map((m) => ({
         memberId: m.id,
@@ -367,7 +382,7 @@ function TripWorkspaceContent() {
         netPaise: 0,
       }));
     }
-  }, [members, expenses]);
+  }, [members, expenses, settlements]);
 
   const isAdmin = useMemo(
     () =>
@@ -557,6 +572,7 @@ function TripWorkspaceContent() {
             members={members}
             expenses={expenses}
             balances={balances}
+            settlements={settlements}
             currentUserId={currentUserId}
             isAdmin={isAdmin}
             onRefresh={fetchAll}
@@ -608,6 +624,7 @@ function TripWorkspaceContent() {
             members={members}
             expenses={expenses}
             balances={balances}
+            settlements={settlements}
             isAdmin={isAdmin}
             tone={tone}
             onRefresh={fetchAll}

@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { UserPlus, Wallet, Calendar, Shield } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
-import { formatINR } from "@/lib/math/split";
+import { formatMoney, getTripCurrency } from "@/lib/math/currency";
 import type { MemberBalance } from "@/lib/math/settle";
 import type { Trip, TripMember } from "@/types/database";
 
@@ -47,6 +47,8 @@ export default function MembersTab({
 }: MembersTabProps) {
   const supabase = useMemo(() => createClient(), []);
   const isClosed = trip.status === "closed";
+  const currency = getTripCurrency(trip);
+  const fmt = (paise: number) => formatMoney(paise, currency);
 
   const balanceMap = useMemo(() => {
     const map = new Map<string, MemberBalance>();
@@ -59,19 +61,17 @@ export default function MembersTab({
     [members, currentUserId]
   );
 
-  const [myUpi, setMyUpi] = useState(
-    myMember ? String(Math.round(Number(myMember.budget_upi_paise || 0) / 100)) : "0"
-  );
-  const [myCash, setMyCash] = useState(
-    myMember ? String(Math.round(Number(myMember.budget_cash_paise || 0) / 100)) : "0"
-  );
+  // Derived from myMember + draft overrides (zero setState-in-effect!)
+  const [upiDraft, setUpiDraft] = useState<string | null>(null);
+  const [cashDraft, setCashDraft] = useState<string | null>(null);
   const [savingBudget, setSavingBudget] = useState(false);
 
-  useEffect(() => {
-    if (!myMember) return;
-    setMyUpi(String(Math.round(Number(myMember.budget_upi_paise || 0) / 100)));
-    setMyCash(String(Math.round(Number(myMember.budget_cash_paise || 0) / 100)));
-  }, [myMember]);
+  const myUpi =
+    upiDraft ??
+    (myMember ? String(Math.round(Number(myMember.budget_upi_paise || 0) / 100)) : "0");
+  const myCash =
+    cashDraft ??
+    (myMember ? String(Math.round(Number(myMember.budget_cash_paise || 0) / 100)) : "0");
 
   // Add Friend Manually (defaults to today clamped inside trip dates)
   const [newName, setNewName] = useState("");
@@ -85,19 +85,21 @@ export default function MembersTab({
     if (isClosed) return;
     setSavingBudget(true);
 
-    const upiRupees = Math.max(0, parseInt(sanitizeIntegerInput(myUpi) || "0", 10));
-    const cashRupees = Math.max(0, parseInt(sanitizeIntegerInput(myCash) || "0", 10));
+    const upiMajor = Math.max(0, parseInt(sanitizeIntegerInput(myUpi) || "0", 10));
+    const cashMajor = Math.max(0, parseInt(sanitizeIntegerInput(myCash) || "0", 10));
 
     try {
       const { error } = await supabase.rpc("update_my_budget", {
         p_trip_id: trip.id,
-        p_upi_paise: upiRupees * 100,
-        p_cash_paise: cashRupees * 100,
+        p_upi_paise: upiMajor * 100,
+        p_cash_paise: cashMajor * 100,
       });
       if (error) throw error;
-      setMyUpi(String(upiRupees));
-      setMyCash(String(cashRupees));
-      onToast(`Updated your pool: UPI ₹${upiRupees} • Cash ₹${cashRupees}!`);
+      setUpiDraft(null);
+      setCashDraft(null);
+      onToast(
+        `Updated your pool: UPI ${fmt(upiMajor * 100)} • Cash ${fmt(cashMajor * 100)}!`
+      );
       await onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Failed to update budget");
@@ -160,23 +162,27 @@ export default function MembersTab({
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block text-[11px] font-bold mb-1">UPI Budget (₹)</label>
+                <label className="block text-[11px] font-bold mb-1">
+                  UPI Budget ({currency})
+                </label>
                 <input
                   type="text"
                   inputMode="numeric"
                   className="nb-input w-full text-sm font-mono font-bold"
                   value={myUpi}
-                  onChange={(e) => setMyUpi(sanitizeIntegerInput(e.target.value))}
+                  onChange={(e) => setUpiDraft(sanitizeIntegerInput(e.target.value))}
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-bold mb-1">Cash Budget (₹)</label>
+                <label className="block text-[11px] font-bold mb-1">
+                  Cash Budget ({currency})
+                </label>
                 <input
                   type="text"
                   inputMode="numeric"
                   className="nb-input w-full text-sm font-mono font-bold"
                   value={myCash}
-                  onChange={(e) => setMyCash(sanitizeIntegerInput(e.target.value))}
+                  onChange={(e) => setCashDraft(sanitizeIntegerInput(e.target.value))}
                 />
               </div>
             </div>
@@ -258,8 +264,7 @@ export default function MembersTab({
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 font-semibold mt-0.5">
-                      Pool: UPI {formatINR(m.budget_upi_paise)} • Cash{" "}
-                      {formatINR(m.budget_cash_paise)}
+                      Pool: UPI {fmt(m.budget_upi_paise)} • Cash {fmt(m.budget_cash_paise)}
                     </p>
                   </div>
 
@@ -269,11 +274,11 @@ export default function MembersTab({
                         ? "text-emerald-700"
                         : net < 0
                         ? "text-rose-600"
-                        : "text-slate-500"
+                        : "text-emerald-700"
                     }`}
                   >
                     {net > 0 ? "+" : ""}
-                    {formatINR(net)}
+                    {fmt(net)}
                   </span>
                 </div>
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Plus,
   Receipt,
@@ -11,15 +11,22 @@ import {
   Lock,
   Users,
   Info,
+  Edit3,
+  CheckCircle2,
+  RotateCcw,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
   computeEqualSplit,
   evaluateMemberEligibility,
-  formatINR,
   rupeesToPaise,
   validateExactSplit,
 } from "@/lib/math/split";
+import {
+  formatMoney,
+  getTripCurrency,
+  type TripSettlement,
+} from "@/lib/math/currency";
 import type { MemberBalance } from "@/lib/math/settle";
 import type {
   Expense,
@@ -65,8 +72,10 @@ function buildExpenseExplanation(
   exp: Expense,
   memberMap: Map<string, TripMember>,
   paidHereMap: Map<string, number>,
-  excludedMembers: TripMember[]
+  excludedMembers: TripMember[],
+  currency: string
 ): { mainLine: string; excludedLine: string | null } {
+  const fmt = (p: number) => formatMoney(p, currency);
   const splits = exp.expense_splits || [];
   const total = Number(exp.amount_paise);
   const hasMultiPayers = Array.isArray(exp.payers) && exp.payers.length > 0;
@@ -96,41 +105,41 @@ function buildExpenseExplanation(
     const getsBack = total - payerShare;
 
     if (debtors.length === 0) {
-      mainLine = `${payerName} paid ${formatINR(total)} for their own share only — no one else owes anything here.`;
+      mainLine = `${payerName} paid ${fmt(total)} for their own share only — no one else owes anything here.`;
     } else {
       const allDebtorsEqual = debtors.every((d) => d.amt === debtors[0].amt);
       const owesPart = allDebtorsEqual
         ? `${formatNameList(debtors.map((d) => d.name))} ${
             debtors.length === 1 ? "owes" : "owe"
-          } ${formatINR(debtors[0].amt)}${debtors.length > 1 ? " each" : ""}`
-        : debtors.map((d) => `${d.name} owes ${formatINR(d.amt)}`).join(", ");
+          } ${fmt(debtors[0].amt)}${debtors.length > 1 ? " each" : ""}`
+        : debtors.map((d) => `${d.name} owes ${fmt(d.amt)}`).join(", ");
 
       const ownPart =
         payerShare > 0
-          ? `own share ${formatINR(payerShare)}`
+          ? `own share ${fmt(payerShare)}`
           : "not in this split";
 
-      mainLine = `${payerName} paid ${formatINR(total)} (${ownPart}), so ${payerName} gets back ${formatINR(
+      mainLine = `${payerName} paid ${fmt(total)} (${ownPart}), so ${payerName} gets back ${fmt(
         getsBack
       )} — ${owesPart}.`;
     }
   } else {
     const credText =
       creditors.length > 0
-        ? creditors.map((c) => `${c.name} gets back ${formatINR(c.amt)}`).join(", ")
+        ? creditors.map((c) => `${c.name} gets back ${fmt(c.amt)}`).join(", ")
         : "Everyone covered their own share";
     const debtText =
       debtors.length > 0
-        ? ` • ${debtors.map((d) => `${d.name} owes ${formatINR(d.amt)}`).join(", ")}`
+        ? ` • ${debtors.map((d) => `${d.name} owes ${fmt(d.amt)}`).join(", ")}`
         : "";
-    mainLine = `Multi-payer bill of ${formatINR(total)}: ${credText}${debtText}.`;
+    mainLine = `Multi-payer bill of ${fmt(total)}: ${credText}${debtText}.`;
   }
 
   const excludedLine =
     excludedMembers.length > 0
       ? `${formatNameList(excludedMembers.map((m) => m.display_name))} ${
           excludedMembers.length === 1 ? "wasn't" : "weren't"
-        } part of this split (₹0 charged).`
+        } part of this split (${fmt(0)} charged).`
       : null;
 
   return { mainLine, excludedLine };
@@ -141,6 +150,7 @@ interface ExpensesTabProps {
   members: TripMember[];
   expenses: Expense[];
   balances: MemberBalance[];
+  settlements: TripSettlement[];
   currentUserId: string | null;
   isAdmin: boolean;
   onRefresh: () => Promise<void>;
@@ -152,6 +162,7 @@ export default function ExpensesTab({
   members,
   expenses,
   balances,
+  settlements,
   currentUserId,
   isAdmin,
   onRefresh,
@@ -159,12 +170,20 @@ export default function ExpensesTab({
 }: ExpensesTabProps) {
   const supabase = useMemo(() => createClient(), []);
   const isClosed = trip.status === "closed";
+  const currency = getTripCurrency(trip);
+  const fmt = (paise: number) => formatMoney(paise, currency);
 
   const memberMap = useMemo(() => {
     const m = new Map<string, TripMember>();
     members.forEach((x) => m.set(x.id, x));
     return m;
   }, [members]);
+
+  const balanceMap = useMemo(() => {
+    const map = new Map<string, MemberBalance>();
+    balances.forEach((b) => map.set(b.memberId, b));
+    return map;
+  }, [balances]);
 
   const myMember = useMemo(
     () => members.find((m) => m.user_id === currentUserId) || members[0],
@@ -202,8 +221,9 @@ export default function ExpensesTab({
     };
   }, [members, expenses]);
 
-  // Add Expense Form State (defaults to today clamped within trip dates)
+  // Add / Edit Expense Form State
   const [formOpen, setFormOpen] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [title, setTitle] = useState("");
   const [amountStr, setAmountStr] = useState("");
   const [category, setCategory] = useState<ExpenseCategory>("food");
@@ -211,7 +231,6 @@ export default function ExpensesTab({
     getClampedToday(trip.start_date, trip.end_date)
   );
 
-  // Single vs Multi-Payer State
   const [multiPayer, setMultiPayer] = useState(false);
   const [paidById, setPaidById] = useState("");
   const [multiPayerIds, setMultiPayerIds] = useState<string[]>([]);
@@ -239,27 +258,28 @@ export default function ExpensesTab({
     [members, expenseDate, isFixedUpfront]
   );
 
-  // Stable key prevents background realtime refreshes from resetting manual checkboxes
-  const eligibleKey = useMemo(
-    () =>
-      eligibilityList
-        .filter((e) => e.eligible)
-        .map((e) => e.memberId)
-        .join(","),
-    [eligibilityList]
-  );
-
-  useEffect(() => {
-    if (formOpen) {
-      setSelectedIds(eligibleKey ? eligibleKey.split(",") : []);
-    }
-  }, [formOpen, eligibleKey]);
+  function computeEligibleIdsFor(dateVal: string, upfrontVal: boolean): string[] {
+    return evaluateMemberEligibility(
+      members.map((m) => ({
+        id: m.id,
+        displayName: m.display_name,
+        joinedDate: m.joined_date,
+        leftDate: m.left_date,
+      })),
+      dateVal,
+      upfrontVal
+    )
+      .filter((e) => e.eligible)
+      .map((e) => e.memberId);
+  }
 
   function openAddModal() {
+    const defDate = getClampedToday(trip.start_date, trip.end_date);
+    setEditingExpense(null);
     setTitle("");
     setAmountStr("");
     setCategory("food");
-    setExpenseDate(getClampedToday(trip.start_date, trip.end_date));
+    setExpenseDate(defDate);
     setPaidById(myMember?.id || members[0]?.id || "");
     setMultiPayer(false);
     setMultiPayerIds([]);
@@ -268,7 +288,58 @@ export default function ExpensesTab({
     setIsFixedUpfront(false);
     setSplitType("equal");
     setExactInputs({});
+    setSelectedIds(computeEligibleIdsFor(defDate, false));
     setFormOpen(true);
+  }
+
+  function openEditModal(exp: Expense) {
+    setEditingExpense(exp);
+    setTitle(exp.title);
+    setAmountStr(String(Number(exp.amount_paise) / 100));
+    setCategory(exp.category);
+    setExpenseDate(exp.expense_date);
+    setPaymentMode(exp.payment_mode);
+    setIsFixedUpfront(exp.is_fixed_upfront);
+    setSplitType(exp.split_type);
+
+    const hasMulti = Array.isArray(exp.payers) && exp.payers.length > 0;
+    setMultiPayer(hasMulti);
+    if (hasMulti) {
+      setMultiPayerIds(exp.payers!.map((p) => p.memberId));
+      const pMap: Record<string, string> = {};
+      exp.payers!.forEach((p) => {
+        pMap[p.memberId] = String(Number(p.paidPaise) / 100);
+      });
+      setPayerAmounts(pMap);
+      setPaidById(exp.paid_by_member_id);
+    } else {
+      setPaidById(exp.paid_by_member_id);
+      setMultiPayerIds([]);
+      setPayerAmounts({});
+    }
+
+    const splits = exp.expense_splits || [];
+    setSelectedIds(splits.map((s) => s.member_id));
+    const exMap: Record<string, string> = {};
+    splits.forEach((s) => {
+      exMap[s.member_id] = String(Number(s.share_paise) / 100);
+    });
+    setExactInputs(exMap);
+    setFormOpen(true);
+  }
+
+  function handleDateInputChange(nextDate: string) {
+    setExpenseDate(nextDate);
+    if (!editingExpense) {
+      setSelectedIds(computeEligibleIdsFor(nextDate, isFixedUpfront));
+    }
+  }
+
+  function handleUpfrontToggle(nextUpfront: boolean) {
+    setIsFixedUpfront(nextUpfront);
+    if (!editingExpense) {
+      setSelectedIds(computeEligibleIdsFor(expenseDate, nextUpfront));
+    }
   }
 
   function toggleParticipant(memberId: string, eligible: boolean) {
@@ -308,12 +379,12 @@ export default function ExpensesTab({
     }, 0);
   }, [multiPayerIds, payerAmounts]);
 
-  async function handleAddExpense(e: React.FormEvent) {
+  async function handleSaveExpense(e: React.FormEvent) {
     e.preventDefault();
     if (isClosed) return;
 
     if (!title.trim() || parsedTotalPaise <= 0) {
-      onToast("Enter a valid title and amount > ₹0");
+      onToast("Enter a valid title and amount > 0");
       return;
     }
 
@@ -334,7 +405,7 @@ export default function ExpensesTab({
       }
       if (multiPayerSumPaise !== parsedTotalPaise) {
         onToast(
-          `Payers total (${formatINR(multiPayerSumPaise)}) must equal bill (${formatINR(
+          `Payers total (${fmt(multiPayerSumPaise)}) must equal bill (${fmt(
             parsedTotalPaise
           )})!`
         );
@@ -370,27 +441,46 @@ export default function ExpensesTab({
 
     setSaving(true);
     try {
-      const { error } = await supabase.rpc("create_expense_with_splits", {
-        p_trip_id: trip.id,
-        p_title: title.trim(),
-        p_amount_paise: parsedTotalPaise,
-        p_category: category,
-        p_expense_date: expenseDate,
-        p_paid_by_member_id: primaryPayerId,
-        p_split_type: splitType,
-        p_is_fixed_upfront: isFixedUpfront,
-        p_payment_mode: paymentMode,
-        p_splits: splits,
-        p_payers: payersPayload,
-      });
+      if (editingExpense) {
+        const { error } = await supabase.rpc("update_expense_with_splits", {
+          p_expense_id: editingExpense.id,
+          p_trip_id: trip.id,
+          p_title: title.trim(),
+          p_amount_paise: parsedTotalPaise,
+          p_category: category,
+          p_expense_date: expenseDate,
+          p_paid_by_member_id: primaryPayerId,
+          p_split_type: splitType,
+          p_is_fixed_upfront: isFixedUpfront,
+          p_payment_mode: paymentMode,
+          p_splits: splits,
+          p_payers: payersPayload,
+        });
+        if (error) throw error;
+        onToast(`Updated "${title.trim()}" (${fmt(parsedTotalPaise)})!`);
+      } else {
+        const { error } = await supabase.rpc("create_expense_with_splits", {
+          p_trip_id: trip.id,
+          p_title: title.trim(),
+          p_amount_paise: parsedTotalPaise,
+          p_category: category,
+          p_expense_date: expenseDate,
+          p_paid_by_member_id: primaryPayerId,
+          p_split_type: splitType,
+          p_is_fixed_upfront: isFixedUpfront,
+          p_payment_mode: paymentMode,
+          p_splits: splits,
+          p_payers: payersPayload,
+        });
+        if (error) throw error;
+        onToast(`Added "${title.trim()}" (${fmt(parsedTotalPaise)})!`);
+      }
 
-      if (error) throw error;
-
-      onToast(`Added "${title.trim()}" (${formatINR(parsedTotalPaise)})!`);
       setFormOpen(false);
+      setEditingExpense(null);
       await onRefresh();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : "Failed to add expense");
+      onToast(err instanceof Error ? err.message : "Failed to save expense");
     } finally {
       setSaving(false);
     }
@@ -407,15 +497,25 @@ export default function ExpensesTab({
     await onRefresh();
   }
 
+  async function handleUndoSettlement(s: TripSettlement) {
+    const { error } = await supabase.from("trip_settlements").delete().eq("id", s.id);
+    if (error) {
+      onToast(error.message);
+      return;
+    }
+    onToast("Undid settlement payment — balances restored!");
+    await onRefresh();
+  }
+
   return (
     <div className="space-y-5">
-      {/* 1. Live Running Net Balances Strip */}
+      {/* 1. Live Running Net Balances Strip (Auto-updated when Mark Paid is ticked!) */}
       <div className="nb-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div>
             <h2 className="text-base font-extrabold">Live Net Balances ⚖️</h2>
             <p className="text-xs text-slate-600">
-              Formula: <strong>Paid − Your Total Share</strong> (Green = gets back • Red = owes)
+              Remaining balance after expenses &amp; recorded settlements (Green = gets back • Red = owes)
             </p>
           </div>
           {!isClosed && (
@@ -442,7 +542,7 @@ export default function ExpensesTab({
                     ? "bg-emerald-50"
                     : isNeg
                     ? "bg-rose-50"
-                    : "bg-slate-50"
+                    : "bg-emerald-50/40"
                 }`}
               >
                 <p className="text-xs font-extrabold truncate">{m.display_name}</p>
@@ -452,14 +552,14 @@ export default function ExpensesTab({
                       ? "text-emerald-700"
                       : isNeg
                       ? "text-rose-600"
-                      : "text-slate-600"
+                      : "text-emerald-700"
                   }`}
                 >
                   {isPos ? "+" : ""}
-                  {formatINR(b.netPaise)}
+                  {fmt(b.netPaise)}
                 </p>
                 <p className="text-[10px] text-slate-600 font-semibold leading-tight">
-                  Paid {formatINR(b.paidPaise)} − Share {formatINR(b.consumedPaise)}
+                  Paid {fmt(b.paidPaise)} − Share {fmt(b.consumedPaise)}
                 </p>
                 <p
                   className={`text-[10px] font-extrabold ${
@@ -467,19 +567,50 @@ export default function ExpensesTab({
                       ? "text-emerald-700"
                       : isNeg
                       ? "text-rose-600"
-                      : "text-slate-500"
+                      : "text-emerald-700"
                   }`}
                 >
                   {isPos
-                    ? `Gets back ${formatINR(b.netPaise)}`
+                    ? `Gets back ${fmt(b.netPaise)}`
                     : isNeg
-                    ? `Owes ${formatINR(-b.netPaise)}`
+                    ? `Still owes ${fmt(-b.netPaise)}`
                     : "All settled ✓"}
                 </p>
               </div>
             );
           })}
         </div>
+
+        {/* Recorded Settlements Strip (Synced live from Settle & Report!) */}
+        {settlements.length > 0 && (
+          <div className="mt-3 pt-3 border-t border-slate-200 space-y-1.5">
+            <p className="text-[11px] font-extrabold text-emerald-800 inline-flex items-center gap-1">
+              <CheckCircle2 className="w-3.5 h-3.5" /> Settlements Marked Paid ({settlements.length}):
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {settlements.map((s) => {
+                const fromName = memberMap.get(s.from_member_id)?.display_name || "Member";
+                const toName = memberMap.get(s.to_member_id)?.display_name || "Member";
+                return (
+                  <span
+                    key={s.id}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-bold bg-emerald-100 text-emerald-950 border border-emerald-500 px-2.5 py-1 rounded-full"
+                  >
+                    ✅ {fromName} paid {toName} {fmt(s.amount_paise)}
+                    <button
+                      type="button"
+                      title="Undo this settlement payment"
+                      onClick={() => handleUndoSettlement(s)}
+                      className="text-emerald-800 hover:text-rose-700 ml-0.5"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 2. Cash + UPI Group Planning Pool */}
@@ -495,7 +626,7 @@ export default function ExpensesTab({
             </h3>
           </div>
           <span className="text-xs font-mono font-extrabold">
-            Spent {formatINR(poolStats.totalSpent)} / Pool {formatINR(poolStats.totalPool)}
+            Spent {fmt(poolStats.totalSpent)} / Pool {fmt(poolStats.totalPool)}
           </span>
         </div>
 
@@ -515,8 +646,8 @@ export default function ExpensesTab({
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-slate-700">
           <span>
-            UPI: {formatINR(poolStats.spentUpi)} / {formatINR(poolStats.totalUpiBudget)} •
-            Cash: {formatINR(poolStats.spentCash)} / {formatINR(poolStats.totalCashBudget)}
+            UPI: {fmt(poolStats.spentUpi)} / {fmt(poolStats.totalUpiBudget)} •
+            Cash: {fmt(poolStats.spentCash)} / {fmt(poolStats.totalCashBudget)}
           </span>
           {poolStats.totalPool === 0 ? (
             <span className="text-slate-500">
@@ -524,24 +655,29 @@ export default function ExpensesTab({
             </span>
           ) : poolStats.dippingIntoBuffer ? (
             <span className="text-rose-700 font-extrabold inline-flex items-center gap-1">
-              <AlertTriangle className="w-3.5 h-3.5" /> Dipping into 15% emergency buffer ({formatINR(poolStats.reserve15)})!
+              <AlertTriangle className="w-3.5 h-3.5" /> Dipping into 15% emergency buffer ({fmt(poolStats.reserve15)})!
             </span>
           ) : (
             <span className="text-emerald-700 font-bold inline-flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5" /> 15% Buffer intact ({formatINR(poolStats.reserve15)} safe)
+              <ShieldCheck className="w-3.5 h-3.5" /> 15% Buffer intact ({fmt(poolStats.reserve15)} safe)
             </span>
           )}
         </div>
       </div>
 
-      {/* 3. Quick Add Expense Form */}
+      {/* 3. Add / Edit Expense Form */}
       {formOpen && !isClosed && (
-        <form onSubmit={handleAddExpense} className="nb-card p-4 bg-white space-y-4">
+        <form onSubmit={handleSaveExpense} className="nb-card p-4 bg-white space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="font-extrabold text-base">Add Shared Expense 💸</h3>
+            <h3 className="font-extrabold text-base">
+              {editingExpense ? `Edit Expense: ${editingExpense.title} ✏️` : "Add Shared Expense 💸"}
+            </h3>
             <button
               type="button"
-              onClick={() => setFormOpen(false)}
+              onClick={() => {
+                setFormOpen(false);
+                setEditingExpense(null);
+              }}
               className="text-xs font-bold underline text-slate-600"
             >
               Cancel
@@ -550,7 +686,9 @@ export default function ExpensesTab({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-bold mb-1">Total Bill (₹)</label>
+              <label className="block text-xs font-bold mb-1">
+                Total Bill ({currency})
+              </label>
               <input
                 type="number"
                 step="0.01"
@@ -602,7 +740,7 @@ export default function ExpensesTab({
                 type="date"
                 className="nb-input w-full text-sm"
                 value={expenseDate}
-                onChange={(e) => setExpenseDate(e.target.value)}
+                onChange={(e) => handleDateInputChange(e.target.value)}
                 required
               />
             </div>
@@ -659,7 +797,7 @@ export default function ExpensesTab({
             ) : (
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs font-mono font-bold">
-                  <span className="text-slate-600">Select payers &amp; exact ₹ paid:</span>
+                  <span className="text-slate-600">Select payers &amp; exact amount paid:</span>
                   <span
                     className={
                       multiPayerSumPaise === parsedTotalPaise && parsedTotalPaise > 0
@@ -667,7 +805,7 @@ export default function ExpensesTab({
                         : "text-rose-600"
                     }
                   >
-                    {formatINR(multiPayerSumPaise)} / {formatINR(parsedTotalPaise)}
+                    {fmt(multiPayerSumPaise)} / {fmt(parsedTotalPaise)}
                   </span>
                 </div>
                 <div className="grid sm:grid-cols-2 gap-2">
@@ -692,7 +830,7 @@ export default function ExpensesTab({
                             type="number"
                             step="0.01"
                             min="0"
-                            placeholder="₹0"
+                            placeholder="0"
                             className="nb-input w-24 py-1 text-xs font-mono text-right"
                             value={payerAmounts[m.id] || ""}
                             onChange={(e) =>
@@ -716,7 +854,7 @@ export default function ExpensesTab({
               <input
                 type="checkbox"
                 checked={isFixedUpfront}
-                onChange={(e) => setIsFixedUpfront(e.target.checked)}
+                onChange={(e) => handleUpfrontToggle(e.target.checked)}
                 className="w-4 h-4 accent-[#ff6b35]"
               />
               Upfront Fixed Cost (hotel/tickets — uses explicit list below)
@@ -751,7 +889,7 @@ export default function ExpensesTab({
                       : "text-rose-600"
                   }`}
                 >
-                  Assigned: {formatINR(exactSumPaise)} / {formatINR(parsedTotalPaise)}
+                  Assigned: {fmt(exactSumPaise)} / {fmt(parsedTotalPaise)}
                 </span>
               )}
             </div>
@@ -795,7 +933,7 @@ export default function ExpensesTab({
                         type="number"
                         step="0.01"
                         min="0"
-                        placeholder="₹0"
+                        placeholder="0"
                         className="nb-input w-24 py-1 text-xs font-mono text-right"
                         value={exactInputs[item.memberId] || ""}
                         onChange={(e) =>
@@ -818,13 +956,17 @@ export default function ExpensesTab({
               disabled={saving}
               className="nb-btn bg-emerald-500 text-white px-5 py-2 text-sm"
             >
-              {saving ? "Saving..." : "Save Expense ✓"}
+              {saving
+                ? "Saving..."
+                : editingExpense
+                ? "Update Expense ✓"
+                : "Save Expense ✓"}
             </button>
           </div>
         </form>
       )}
 
-      {/* 4. Expenses Feed */}
+      {/* 4. Expenses Feed (with Green Tick Settled Indicator!) */}
       <div className="space-y-3">
         {expenses.length === 0 ? (
           <div className="nb-card p-8 text-center text-slate-600">
@@ -838,7 +980,7 @@ export default function ExpensesTab({
           expenses.map((exp) => {
             const payer = memberMap.get(exp.paid_by_member_id);
             const cat = CATEGORIES.find((c) => c.value === exp.category);
-            const canDelete =
+            const canModify =
               !isClosed && (isAdmin || exp.created_by === currentUserId);
             const splits = exp.expense_splits || [];
             const hasMultiPayers = Array.isArray(exp.payers) && exp.payers.length > 0;
@@ -855,23 +997,46 @@ export default function ExpensesTab({
               paidHereMap.set(exp.paid_by_member_id, Number(exp.amount_paise));
             }
 
+            // Check if every debtor on this expense is now settled (live netPaise >= 0)
+            const debtorsOnExpense = splits.filter(
+              (s) => (paidHereMap.get(s.member_id) ?? 0) < Number(s.share_paise)
+            );
+            const isExpenseFullySettled =
+              debtorsOnExpense.length === 0 ||
+              debtorsOnExpense.every(
+                (s) => (balanceMap.get(s.member_id)?.netPaise ?? 0) >= 0
+              );
+
             const splitIds = new Set(splits.map((s) => s.member_id));
             const excludedMembers = members.filter((m) => !splitIds.has(m.id));
             const { mainLine, excludedLine } = buildExpenseExplanation(
               exp,
               memberMap,
               paidHereMap,
-              excludedMembers
+              excludedMembers,
+              currency
             );
 
             return (
-              <div key={exp.id} className="nb-card p-3.5 space-y-2.5">
+              <div
+                key={exp.id}
+                className={`nb-card p-3.5 space-y-2.5 transition ${
+                  isExpenseFullySettled ? "bg-emerald-50/40 border-emerald-700" : ""
+                }`}
+              >
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-extrabold">
                         {cat?.emoji} {exp.title}
                       </span>
+
+                      {isExpenseFullySettled && (
+                        <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-600 text-white border border-slate-900 inline-flex items-center gap-1">
+                          <CheckCircle2 className="w-3 h-3" /> Settled
+                        </span>
+                      )}
+
                       <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-slate-100 border border-slate-400">
                         {exp.payment_mode}
                       </span>
@@ -894,7 +1059,7 @@ export default function ExpensesTab({
                           ? exp.payers!
                               .map(
                                 (p) =>
-                                  `${memberMap.get(p.memberId)?.display_name || "?"} (${formatINR(
+                                  `${memberMap.get(p.memberId)?.display_name || "?"} (${fmt(
                                     p.paidPaise
                                   )})`
                               )
@@ -910,24 +1075,30 @@ export default function ExpensesTab({
                         const share = Number(s.share_paise);
                         const paidHere = paidHereMap.get(s.member_id) ?? 0;
                         const coveredOwn = paidHere >= share;
+                        const memberClearedDues =
+                          (balanceMap.get(s.member_id)?.netPaise ?? 0) >= 0;
                         const partialShortfall =
                           paidHere > 0 && paidHere < share ? share - paidHere : 0;
+
+                        const isGreen = coveredOwn || memberClearedDues;
 
                         return (
                           <span
                             key={s.id}
                             className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-md border ${
-                              coveredOwn
+                              isGreen
                                 ? "bg-emerald-50 text-emerald-900 border-emerald-400"
                                 : "bg-amber-50 text-amber-950 border-amber-400"
                             }`}
                           >
-                            {name}: {formatINR(share)}{" "}
+                            {name}: {fmt(share)}{" "}
                             <span className="font-sans font-extrabold">
                               {coveredOwn
                                 ? "(Own share ✓)"
+                                : memberClearedDues
+                                ? "(Paid ✓)"
                                 : partialShortfall > 0
-                                ? `(Owes ${formatINR(partialShortfall)})`
+                                ? `(Owes ${fmt(partialShortfall)})`
                                 : "(Owes)"}
                             </span>
                           </span>
@@ -936,18 +1107,27 @@ export default function ExpensesTab({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-                    <span className="text-lg font-black font-mono">
-                      {formatINR(exp.amount_paise)}
+                  <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                    <span className="text-lg font-black font-mono mr-1">
+                      {fmt(exp.amount_paise)}
                     </span>
-                    {canDelete && (
-                      <button
-                        title="Delete Expense"
-                        onClick={() => handleDeleteExpense(exp)}
-                        className="p-1.5 rounded-lg border border-slate-300 hover:bg-rose-100 text-rose-600"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                    {canModify && (
+                      <>
+                        <button
+                          title="Edit Expense"
+                          onClick={() => openEditModal(exp)}
+                          className="p-1.5 rounded-lg border border-slate-300 hover:bg-amber-100"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
+                        <button
+                          title="Delete Expense"
+                          onClick={() => handleDeleteExpense(exp)}
+                          className="p-1.5 rounded-lg border border-slate-300 hover:bg-rose-100 text-rose-600"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>

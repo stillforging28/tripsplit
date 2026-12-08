@@ -33,7 +33,9 @@ export default function GameTour({
   const [rect, setRect] = useState<TargetRect | null>(null);
 
   const stepsRef = useRef(steps);
-  stepsRef.current = steps;
+  useEffect(() => {
+    stepsRef.current = steps;
+  }, [steps]);
 
   // Auto-start ONLY ONCE for brand-new users
   useEffect(() => {

@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   Bell,
   BellOff,
@@ -20,7 +27,7 @@ import {
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { decryptMessage, encryptMessage } from "@/lib/crypto/e2ee";
-import { formatINR } from "@/lib/math/split";
+import { formatMoney, getTripCurrency } from "@/lib/math/currency";
 import { simplifyDebts, type MemberBalance } from "@/lib/math/settle";
 import type { ToneMode } from "@/lib/copy/tone";
 import type { Trip, TripMember, TripMessage } from "@/types/database";
@@ -84,6 +91,15 @@ const CURATED_GIFS = [
   },
 ];
 
+const emptySubscribe = () => () => {};
+
+function getBrowserNotifPermission(): string {
+  if (typeof window !== "undefined" && "Notification" in window) {
+    return Notification.permission;
+  }
+  return "default";
+}
+
 function parseRichPayload(raw: string): RichPayload {
   if (raw.startsWith("{")) {
     try {
@@ -137,6 +153,7 @@ export default function ChatTab({
 }: ChatTabProps) {
   const supabase = useMemo(() => createClient(), []);
   const isClosed = trip.status === "closed";
+  const currency = getTripCurrency(trip);
 
   const myMember = useMemo(
     () => members.find((m) => m.user_id === currentUserId) || null,
@@ -154,7 +171,7 @@ export default function ChatTab({
     [members, myMember]
   );
 
-  // "group" or a specific member's UUID for 1-on-1 encrypted DM
+  // "group" or a specific member's UUID for 1-on-1 DM
   const [activeRoom, setActiveRoom] = useState<"group" | string>("group");
   const [messages, setMessages] = useState<DecryptedMsg[]>([]);
   const [draftText, setDraftText] = useState("");
@@ -164,26 +181,25 @@ export default function ChatTab({
   // Stickers & GIF Picker Drawer State
   const [pickerMode, setPickerMode] = useState<"none" | "stickers" | "gifs">("none");
   const [customGifUrl, setCustomGifUrl] = useState("");
-  const [notifPermission, setNotifPermission] = useState<string>("default");
 
-  // Reminder Schedule State
-  const [frequency, setFrequency] = useState<"off" | "daily" | "weekly">(
-    trip.reminder_frequency || "off"
+  // SSR-safe Notification Permission without setState-in-effect
+  const browserNotifPerm = useSyncExternalStore(
+    emptySubscribe,
+    getBrowserNotifPermission,
+    () => "default"
   );
+  const [notifOverride, setNotifOverride] = useState<string | null>(null);
+  const notifPermission = notifOverride ?? browserNotifPerm;
+
+  // Reminder Schedule State (derived from trip prop + optimistic override)
+  const [optimisticFreq, setOptimisticFreq] = useState<
+    "off" | "daily" | "weekly" | null
+  >(null);
+  const frequency = optimisticFreq ?? trip.reminder_frequency ?? "off";
   const [updatingFreq, setUpdatingFreq] = useState(false);
   const [sendingReminder, setSendingReminder] = useState(false);
   const autoTriggeredRef = useRef(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (typeof window !== "undefined" && "Notification" in window) {
-      setNotifPermission(Notification.permission);
-    }
-  }, []);
-
-  useEffect(() => {
-    setFrequency(trip.reminder_frequency || "off");
-  }, [trip.reminder_frequency]);
 
   useEffect(() => {
     onRoomRead?.(activeRoom);
@@ -229,7 +245,7 @@ export default function ChatTab({
   }, [supabase, trip.id, trip.join_code]);
 
   useEffect(() => {
-    fetchAndDecryptMessages();
+    void Promise.resolve().then(fetchAndDecryptMessages);
 
     const channel = supabase
       .channel(`trip-chat-${trip.id}`)
@@ -241,7 +257,9 @@ export default function ChatTab({
           table: "trip_messages",
           filter: `trip_id=eq.${trip.id}`,
         },
-        () => fetchAndDecryptMessages()
+        () => {
+          void fetchAndDecryptMessages();
+        }
       )
       .subscribe();
 
@@ -256,7 +274,7 @@ export default function ChatTab({
       return;
     }
     const perm = await Notification.requestPermission();
-    setNotifPermission(perm);
+    setNotifOverride(perm);
     if (perm === "granted") {
       onToast("Browser notifications enabled for Group & Private DMs! 🔔✨");
     } else {
@@ -281,7 +299,7 @@ export default function ChatTab({
       const lines = relevant.map((t) => {
         const from = memberMap.get(t.fromMemberId)?.display_name || "Member";
         const to = memberMap.get(t.toMemberId)?.display_name || "Member";
-        const amt = formatINR(t.amountPaise);
+        const amt = formatMoney(t.amountPaise, currency);
         return tone === "bakchod"
           ? `• ${from} → ${to}: ${amt} bhej de bhai jaldi!`
           : `• ${from} owes ${to}: ${amt}`;
@@ -289,7 +307,7 @@ export default function ChatTab({
 
       return `${header}\n${lines.join("\n")}`;
     },
-    [transfers, memberMap, tone]
+    [transfers, memberMap, tone, currency]
   );
 
   const sendReminderNow = useCallback(
@@ -376,14 +394,21 @@ export default function ChatTab({
 
     if (Date.now() - lastSent >= intervalMs) {
       autoTriggeredRef.current = true;
-      sendReminderNow(true);
+      void Promise.resolve().then(() => sendReminderNow(true));
     }
-  }, [isClosed, isAdmin, frequency, transfers.length, trip.last_reminder_sent_at, sendReminderNow]);
+  }, [
+    isClosed,
+    isAdmin,
+    frequency,
+    transfers.length,
+    trip.last_reminder_sent_at,
+    sendReminderNow,
+  ]);
 
   async function handleFrequencyChange(next: "off" | "daily" | "weekly") {
     if (!isAdmin || isClosed) return;
     setUpdatingFreq(true);
-    setFrequency(next);
+    setOptimisticFreq(next);
     try {
       const { error } = await supabase
         .from("trips")
@@ -400,6 +425,7 @@ export default function ChatTab({
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Failed to update schedule");
     } finally {
+      setOptimisticFreq(null);
       setUpdatingFreq(false);
     }
   }
@@ -497,7 +523,11 @@ export default function ChatTab({
       if (error) throw error;
 
       setActiveRoom(debtorId);
-      onToast(`Sent private E2EE reminder DM to ${memberMap.get(debtorId)?.display_name}! 🔒`);
+      onToast(
+        `Sent private encrypted reminder DM to ${
+          memberMap.get(debtorId)?.display_name
+        }! 🔒`
+      );
       await fetchAndDecryptMessages();
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Failed to send DM nudge");
@@ -534,10 +564,10 @@ export default function ChatTab({
             <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0" />
             <div>
               <h2 className="font-extrabold text-sm sm:text-base">
-                "Encrypted Trip Chat (AES-256-GCM) 🔒"
+                Encrypted at Rest Trip Chat (AES-256-GCM) 🔒
               </h2>
               <p className="text-[11px] font-semibold text-slate-600">
-                Supports Text, Stickers &amp; GIFs • Group alerts notify everyone • DM alerts notify ONLY the recipient!
+                Supports Text, Stickers &amp; GIFs • Encrypted in browser before saving • DM-isolated PostgreSQL RLS
               </p>
             </div>
           </div>
@@ -716,8 +746,8 @@ export default function ChatTab({
                 </h3>
                 <p className="text-[10px] font-bold text-emerald-700">
                   {activeRoom === "group"
-                    ? "🔒 Shared Trip AES-256 Key • Notifies all members"
-                    : "🔒 Encrypted 1-on-1 DM (AES-256-GCM) • Notifies only this person"}
+                    ? "🔒 Encrypted at Rest (AES-256-GCM) • Notifies all members"
+                    : "🔒 Encrypted at Rest (AES-256-GCM) • DM-Isolated RLS • Notifies only this person"}
                 </p>
               </div>
             </div>
@@ -731,7 +761,7 @@ export default function ChatTab({
                   No messages here yet!
                 </p>
                 <p className="text-xs mt-1">
-                  Send text, Trip Stickers 🎭, or GIFs — all encrypted locally using AES-256-GCM!
+                  Send text, Trip Stickers 🎭, or GIFs — encrypted locally using AES-256-GCM before saving!
                 </p>
               </div>
             ) : (
@@ -814,7 +844,7 @@ export default function ChatTab({
               <div className="flex items-center justify-between">
                 <span className="text-xs font-black">
                   {pickerMode === "stickers"
-                    ? "🎭 Tap a Trip Sticker (E2EE Encrypted)"
+                    ? "🎭 Tap a Trip Sticker (Encrypted at Rest)"
                     : "🎞️ Tap a GIF or Paste Any GIF Link"}
                 </span>
                 <button

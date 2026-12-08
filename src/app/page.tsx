@@ -1,6 +1,13 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
@@ -19,6 +26,7 @@ import {
   saveDisplayName,
 } from "@/lib/supabase/auth";
 import { matchPresetCity } from "@/lib/geo/presets";
+import { getTripCurrency } from "@/lib/math/currency";
 import GameTour, { type TourStep } from "@/components/GameTour";
 import type { Trip } from "@/types/database";
 
@@ -54,6 +62,12 @@ const HOME_TOUR_STEPS: TourStep[] = [
   },
 ];
 
+const emptySubscribe = () => () => {};
+
+function getSavedNameSnapshot(): string {
+  return getSavedDisplayName() || "";
+}
+
 function getLocalDateISO(offsetDays = 0): string {
   const d = new Date();
   d.setDate(d.getDate() + offsetDays);
@@ -70,17 +84,24 @@ function extractJoinCode(raw: string): string {
   return trimmed.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase();
 }
 
-function getTripCurrency(t: Trip): string | null {
-  const row = t as Trip & { base_currency?: string; currency?: string };
-  return row.base_currency || row.currency || null;
-}
-
 function HomeContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const supabase = useMemo(() => createClient(), []);
 
-  const [displayName, setDisplayName] = useState("");
+  const savedName = useSyncExternalStore(
+    emptySubscribe,
+    getSavedNameSnapshot,
+    () => ""
+  );
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const displayName = nameDraft ?? savedName;
+
+  const urlJoinParam = searchParams.get("join");
+  const [joinCodeDraft, setJoinCodeDraft] = useState<string | null>(null);
+  const joinCode =
+    joinCodeDraft ?? (urlJoinParam ? extractJoinCode(urlJoinParam) : "");
+
   const [recentTrips, setRecentTrips] = useState<Trip[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -92,8 +113,6 @@ function HomeContent() {
   const [baseCurrency, setBaseCurrency] = useState("INR");
   const [startDate, setStartDate] = useState(() => getLocalDateISO(0));
   const [endDate, setEndDate] = useState(() => getLocalDateISO(5));
-
-  const [joinCode, setJoinCode] = useState("");
   const [joinDate, setJoinDate] = useState(() => getLocalDateISO(0));
 
   const loadRecentTrips = useCallback(async () => {
@@ -114,22 +133,15 @@ function HomeContent() {
   }, [supabase]);
 
   useEffect(() => {
-    setBusy(null);
-    const saved = getSavedDisplayName();
-    if (saved) setDisplayName(saved);
-
-    const urlCode = searchParams.get("join");
-    if (urlCode) setJoinCode(extractJoinCode(urlCode));
-
-    loadRecentTrips();
+    void Promise.resolve().then(loadRecentTrips);
 
     const onFocus = () => {
       setBusy(null);
-      loadRecentTrips();
+      void loadRecentTrips();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [loadRecentTrips, searchParams]);
+  }, [loadRecentTrips]);
 
   async function handleLaunchDemo() {
     setError(null);
@@ -284,7 +296,7 @@ function HomeContent() {
               <input
                 className="nb-input w-full text-sm font-bold"
                 value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
+                onChange={(e) => setNameDraft(e.target.value)}
                 placeholder="e.g., Aman"
               />
             </div>
@@ -420,7 +432,7 @@ function HomeContent() {
                 className="nb-input w-full text-base font-mono uppercase tracking-widest"
                 placeholder="e.g., 826647"
                 value={joinCode}
-                onChange={(e) => setJoinCode(extractJoinCode(e.target.value))}
+                onChange={(e) => setJoinCodeDraft(extractJoinCode(e.target.value))}
                 required
               />
             </div>
@@ -479,11 +491,9 @@ function HomeContent() {
                 <div className="flex items-center justify-between text-xs font-mono pt-2 border-t border-slate-200">
                   <div className="flex items-center gap-1.5">
                     <span>{t.join_code}</span>
-                    {getTripCurrency(t) && (
-  <span className="text-[10px] font-bold bg-amber-100 border border-slate-400 px-1.5 py-0.5 rounded">
-    {getTripCurrency(t)}
-  </span>
-)}
+                    <span className="text-[10px] font-bold bg-amber-100 border border-slate-400 px-1.5 py-0.5 rounded">
+                      {getTripCurrency(t)}
+                    </span>
                     {t.status === "closed" && (
                       <span className="font-sans text-[10px] font-extrabold bg-slate-900 text-white px-2 py-0.5 rounded-full">
                         🔒 Closed

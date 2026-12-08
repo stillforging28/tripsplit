@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import JSZip from "jszip";
 import {
   Camera,
@@ -65,6 +72,9 @@ const FANCY_TITLES = [
   "Candid Magic",
 ];
 
+const emptySubscribe = () => () => {};
+const MAX_DATAURL_CHARS = 360000;
+
 function sanitizeName(name: string): string {
   return name.replace(/[\\/:*?"<>|]+/g, "").trim() || "Trip";
 }
@@ -89,7 +99,18 @@ async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
   return res.blob();
 }
 
-// Compresses photos cleanly (~90-140KB) so realtime sync across all squad devices is instant!
+function encodeCanvasUnderLimit(
+  canvas: HTMLCanvasElement,
+  initialQuality = 0.78
+): string {
+  let out = canvas.toDataURL("image/jpeg", initialQuality);
+  if (out.length < MAX_DATAURL_CHARS) return out;
+  out = canvas.toDataURL("image/jpeg", 0.58);
+  if (out.length < MAX_DATAURL_CHARS) return out;
+  return canvas.toDataURL("image/jpeg", 0.42);
+}
+
+// Compresses photos safely under 360KB for fast realtime sync & DB size guard
 function compressImageBlob(
   blob: Blob,
   maxSide = 1080,
@@ -119,7 +140,7 @@ function compressImageBlob(
         return;
       }
       ctx.drawImage(img, 0, 0, width, height);
-      resolve(canvas.toDataURL("image/jpeg", quality));
+      resolve(encodeCanvasUnderLimit(canvas, quality));
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
@@ -161,13 +182,18 @@ export default function MemoriesTab({
     [members, currentUserId]
   );
 
+  const folderSupported = useSyncExternalStore(
+    emptySubscribe,
+    () => typeof window !== "undefined" && "showDirectoryPicker" in window,
+    () => false
+  );
+
   const [photos, setPhotos] = useState<TripPhotoRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [caption, setCaption] = useState("");
   const [selectedStop, setSelectedStop] = useState(stops[0]?.name || trip.destination);
   const [autoSaveFolder, setAutoSaveFolder] = useState<DirectoryHandleLike | null>(null);
-  const [folderSupported, setFolderSupported] = useState(false);
   const [syncedIds, setSyncedIds] = useState<Set<string>>(new Set());
   const [zipping, setZipping] = useState(false);
 
@@ -183,13 +209,9 @@ export default function MemoriesTab({
   const mobileCameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
 
-  autoFolderRef.current = autoSaveFolder;
-
   useEffect(() => {
-    if (typeof window !== "undefined" && "showDirectoryPicker" in window) {
-      setFolderSupported(true);
-    }
-  }, []);
+    autoFolderRef.current = autoSaveFolder;
+  }, [autoSaveFolder]);
 
   // Write a photo into this device's linked OS folder (if linked)
   const writePhotoToLinkedFolder = useCallback(async (photo: TripPhotoRow) => {
@@ -235,7 +257,7 @@ export default function MemoriesTab({
 
   // Real-time Group Photo Sync: INSERT auto-downloads to linked folder, DELETE auto-removes from linked folder!
   useEffect(() => {
-    fetchPhotos();
+    void Promise.resolve().then(fetchPhotos);
 
     const channel = supabase
       .channel(`trip-photos-${trip.id}`)
@@ -323,7 +345,6 @@ export default function MemoriesTab({
             audio: false,
           });
         } catch {
-          // Fallback if device only has 1 camera (e.g., laptop webcam)
           stream = await navigator.mediaDevices.getUserMedia({
             video: true,
             audio: false,
@@ -379,7 +400,6 @@ export default function MemoriesTab({
       setAutoSaveFolder(tripDir);
       autoFolderRef.current = tripDir;
 
-      // Mirror all existing squad photos into the newly linked folder immediately
       let syncedCount = 0;
       for (const p of photos) {
         const ok = await writePhotoToLinkedFolder(p);
@@ -459,10 +479,20 @@ export default function MemoriesTab({
     const video = videoRef.current;
     if (!video || video.videoWidth === 0) return;
 
-    const vw = video.videoWidth;
-    const vh = video.videoHeight;
-    const swap = rotationDeg === 90 || rotationDeg === 270;
+    let vw = video.videoWidth;
+    let vh = video.videoHeight;
+    const maxSide = 1080;
+    if (vw > maxSide || vh > maxSide) {
+      if (vw >= vh) {
+        vh = Math.round((vh * maxSide) / vw);
+        vw = maxSide;
+      } else {
+        vw = Math.round((vw * maxSide) / vh);
+        vh = maxSide;
+      }
+    }
 
+    const swap = rotationDeg === 90 || rotationDeg === 270;
     const canvas = document.createElement("canvas");
     canvas.width = swap ? vh : vw;
     canvas.height = swap ? vw : vh;
@@ -474,7 +504,7 @@ export default function MemoriesTab({
     ctx.rotate((rotationDeg * Math.PI) / 180);
     ctx.drawImage(video, -vw / 2, -vh / 2, vw, vh);
 
-    const dataUrl = canvas.toDataURL("image/jpeg", 0.8);
+    const dataUrl = encodeCanvasUnderLimit(canvas, 0.78);
     closeWebcam();
     await uploadCapturedDataUrl(dataUrl);
   }
