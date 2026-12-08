@@ -171,18 +171,15 @@ export default function ChatTab({
     [members, myMember]
   );
 
-  // "group" or a specific member's UUID for 1-on-1 DM
   const [activeRoom, setActiveRoom] = useState<"group" | string>("group");
   const [messages, setMessages] = useState<DecryptedMsg[]>([]);
   const [draftText, setDraftText] = useState("");
   const [sending, setSending] = useState(false);
   const [showCiphertext, setShowCiphertext] = useState(false);
 
-  // Stickers & GIF Picker Drawer State
   const [pickerMode, setPickerMode] = useState<"none" | "stickers" | "gifs">("none");
   const [customGifUrl, setCustomGifUrl] = useState("");
 
-  // SSR-safe Notification Permission without setState-in-effect
   const browserNotifPerm = useSyncExternalStore(
     emptySubscribe,
     getBrowserNotifPermission,
@@ -191,7 +188,6 @@ export default function ChatTab({
   const [notifOverride, setNotifOverride] = useState<string | null>(null);
   const notifPermission = notifOverride ?? browserNotifPerm;
 
-  // Reminder Schedule State (derived from trip prop + optimistic override)
   const [optimisticFreq, setOptimisticFreq] = useState<
     "off" | "daily" | "weekly" | null
   >(null);
@@ -282,7 +278,6 @@ export default function ChatTab({
     }
   }
 
-  // Build deterministic reminder text locally (ZERO external AI calls!)
   const buildReminderText = useCallback(
     (singleDebtorId?: string) => {
       const relevant = singleDebtorId
@@ -312,7 +307,7 @@ export default function ChatTab({
 
   const sendReminderNow = useCallback(
     async (silent = false) => {
-      if (isClosed || transfers.length === 0) {
+      if (isClosed || transfers.length === 0 || !myMember) {
         if (!silent) onToast("Everyone is already settled — no pending dues!");
         return;
       }
@@ -328,9 +323,10 @@ export default function ChatTab({
           trip.join_code
         );
 
+        // Sends caller's own member ID to satisfy strict anti-spoofing RLS
         const { error: msgErr } = await supabase.from("trip_messages").insert({
           trip_id: trip.id,
-          sender_member_id: null,
+          sender_member_id: myMember.id,
           recipient_member_id: null,
           ciphertext,
           iv,
@@ -363,6 +359,7 @@ export default function ChatTab({
     [
       isClosed,
       transfers.length,
+      myMember,
       buildReminderText,
       trip.id,
       trip.join_code,
@@ -374,12 +371,12 @@ export default function ChatTab({
     ]
   );
 
-  // Automatic Daily / Weekly Reminder Trigger (fires locally when due, zero external calls)
   useEffect(() => {
     if (
       autoTriggeredRef.current ||
       isClosed ||
       !isAdmin ||
+      !myMember ||
       frequency === "off" ||
       transfers.length === 0
     ) {
@@ -399,6 +396,7 @@ export default function ChatTab({
   }, [
     isClosed,
     isAdmin,
+    myMember,
     frequency,
     transfers.length,
     trip.last_reminder_sent_at,
@@ -430,7 +428,6 @@ export default function ChatTab({
     }
   }
 
-  // Unified encrypted sender (handles text, stickers, and GIFs!)
   async function sendEncryptedPayload(payloadString: string) {
     if (!payloadString.trim() || !myMember) return;
     setSending(true);
@@ -536,7 +533,6 @@ export default function ChatTab({
     }
   }
 
-  // Filter messages for active room
   const visibleMessages = useMemo(() => {
     if (activeRoom === "group") {
       return messages.filter((m) => m.recipient_member_id === null);

@@ -19,9 +19,9 @@ import { createClient } from "@/lib/supabase/client";
 import {
   computeEqualSplit,
   evaluateMemberEligibility,
-  formatINR,
   rupeesToPaise,
 } from "@/lib/math/split";
+import { formatMoney, getTripCurrency } from "@/lib/math/currency";
 import { MONTH_NAMES, type SafetyAdvisory } from "@/lib/buddy/hazards";
 import type {
   ExpenseCategory,
@@ -33,7 +33,7 @@ import type {
 
 interface ExpenseDraft {
   title: string;
-  amountRupees: number;
+  amountMajor: number;
   category: ExpenseCategory;
   paymentMode: PaymentMode;
 }
@@ -47,23 +47,46 @@ interface BuddyDrawerProps {
   onToast: (msg: string) => void;
 }
 
+function getClampedToday(startDate: string, endDate: string): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  const today = `${y}-${m}-${d}`;
+  if (startDate && today < startDate) return startDate;
+  if (endDate && today > endDate) return endDate;
+  return today;
+}
+
 // 100% ON-DEVICE LOCAL PARSER — ZERO PENNIES EVER LEAVE YOUR BROWSER!
 function parseExpenseLocally(text: string): ExpenseDraft | null {
-  const amtMatch = text.match(/(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d{1,2})?)/i);
+  const amtMatch = text.match(
+    /(?:₹|\$|€|£|rs\.?|inr|usd|eur|gbp|aed|thb|sgd|jpy)?\s*(\d+(?:\.\d{1,2})?)/i
+  );
   if (!amtMatch) return null;
 
-  const amountRupees = Number(amtMatch[1]);
-  if (!Number.isFinite(amountRupees) || amountRupees <= 0) return null;
+  const amountMajor = Number(amtMatch[1]);
+  if (!Number.isFinite(amountMajor) || amountMajor <= 0) return null;
 
   const lower = text.toLowerCase();
   let category: ExpenseCategory = "other";
-  if (/(biryani|dinner|lunch|breakfast|food|chai|coffee|pizza|cafe|meal|thali|snacks|chat|chaat)/.test(lower)) {
+  if (
+    /(biryani|dinner|lunch|breakfast|food|chai|coffee|pizza|cafe|meal|thali|snacks|chat|chaat)/.test(
+      lower
+    )
+  ) {
     category = "food";
   } else if (/(hotel|hostel|stay|room|resort|airbnb|homestay)/.test(lower)) {
     category = "stay";
-  } else if (/(cab|taxi|auto|uber|ola|bus|train|flight|scooter|petrol|fuel|ticket|metro)/.test(lower)) {
+  } else if (
+    /(cab|taxi|auto|uber|ola|bus|train|flight|scooter|petrol|fuel|ticket|metro)/.test(
+      lower
+    )
+  ) {
     category = "transport";
-  } else if (/(boating|rafting|safari|entry|museum|fort|trek|activity|show)/.test(lower)) {
+  } else if (
+    /(boating|rafting|safari|entry|museum|fort|trek|activity|show)/.test(lower)
+  ) {
     category = "activities";
   } else if (/(shop|souvenir|clothes|market|gift)/.test(lower)) {
     category = "shopping";
@@ -72,14 +95,20 @@ function parseExpenseLocally(text: string): ExpenseDraft | null {
   const paymentMode: PaymentMode = /\bcash\b/i.test(lower) ? "cash" : "upi";
 
   const cleanedTitle = text
-    .replace(/(?:₹|rs\.?|inr)?\s*\d+(?:\.\d{1,2})?/gi, "")
-    .replace(/\b(add|expense|paid|by|for|rupees|cash|upi|split|new|contribution)\b/gi, "")
+    .replace(
+      /(?:₹|\$|€|£|rs\.?|inr|usd|eur|gbp|aed|thb|sgd|jpy)?\s*\d+(?:\.\d{1,2})?/gi,
+      ""
+    )
+    .replace(
+      /\b(add|expense|paid|by|for|rupees|dollars|euros|cash|upi|split|new|contribution)\b/gi,
+      ""
+    )
     .replace(/\s+/g, " ")
     .trim();
 
   return {
     title: cleanedTitle ? cleanedTitle.slice(0, 60) : "Shared Expense",
-    amountRupees,
+    amountMajor,
     category,
     paymentMode,
   };
@@ -95,6 +124,8 @@ export default function BuddyDrawer({
 }: BuddyDrawerProps) {
   const supabase = useMemo(() => createClient(), []);
   const isClosed = trip.status === "closed";
+  const currency = getTripCurrency(trip);
+  const fmt = (paise: number) => formatMoney(paise, currency);
 
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<"safety" | "expense">("safety");
@@ -115,7 +146,9 @@ export default function BuddyDrawer({
   const [micHint, setMicHint] = useState<string | null>(null);
   const [parseErr, setParseErr] = useState<string | null>(null);
   const [draft, setDraft] = useState<ExpenseDraft | null>(null);
-  const [draftDate, setDraftDate] = useState(trip.start_date);
+  const [draftDate, setDraftDate] = useState(() =>
+    getClampedToday(trip.start_date, trip.end_date)
+  );
 
   const defaultPayer =
     members.find((m) => m.user_id === currentUserId)?.id || members[0]?.id || "";
@@ -224,7 +257,6 @@ export default function BuddyDrawer({
 
   function handleVoiceTextChange(val: string) {
     setVoiceText(val);
-    // Live-sync the open Review Draft card immediately on every edit!
     if (draft) {
       const updated = parseExpenseLocally(val);
       if (updated) {
@@ -258,7 +290,7 @@ export default function BuddyDrawer({
     );
   }
 
-  const draftTotalPaise = draft ? rupeesToPaise(draft.amountRupees) : 0;
+  const draftTotalPaise = draft ? rupeesToPaise(draft.amountMajor) : 0;
   const multiPayerSumPaise = useMemo(() => {
     return multiPayerIds.reduce((sum, id) => {
       const n = Number(payerAmounts[id] || "0");
@@ -286,7 +318,9 @@ export default function BuddyDrawer({
       }
       if (multiPayerSumPaise !== draftTotalPaise) {
         onToast(
-          `Payers total (${formatINR(multiPayerSumPaise)}) must equal bill (${formatINR(draftTotalPaise)})!`
+          `Payers total (${fmt(multiPayerSumPaise)}) must equal bill (${fmt(
+            draftTotalPaise
+          )})!`
         );
         return;
       }
@@ -327,7 +361,7 @@ export default function BuddyDrawer({
       if (error) throw error;
 
       onToast(
-        `Saved "${draft.title}" (${formatINR(draftTotalPaise)}) • 100% private local math!`
+        `Saved "${draft.title}" (${fmt(draftTotalPaise)}) • 100% private local math!`
       );
       setDraft(null);
       setVoiceText("");
@@ -614,16 +648,17 @@ export default function BuddyDrawer({
                             </div>
                             <div>
                               <label className="block text-[11px] font-bold mb-0.5">
-                                Total Bill (₹)
+                                Total Bill ({currency})
                               </label>
                               <input
                                 type="number"
+                                step="0.01"
                                 className="nb-input w-full text-xs font-mono font-bold"
-                                value={draft.amountRupees}
+                                value={draft.amountMajor}
                                 onChange={(e) =>
                                   setDraft({
                                     ...draft,
-                                    amountRupees: Number(e.target.value) || 0,
+                                    amountMajor: Number(e.target.value) || 0,
                                   })
                                 }
                               />
@@ -689,7 +724,7 @@ export default function BuddyDrawer({
                             ) : (
                               <div className="space-y-1.5 bg-white p-2.5 rounded-xl border-2 border-slate-900">
                                 <div className="flex items-center justify-between text-[11px] font-mono font-bold">
-                                  <span>Enter each payer&apos;s ₹:</span>
+                                  <span>Enter each payer&apos;s {currency}:</span>
                                   <span
                                     className={
                                       multiPayerSumPaise === draftTotalPaise
@@ -697,7 +732,7 @@ export default function BuddyDrawer({
                                         : "text-rose-600"
                                     }
                                   >
-                                    {formatINR(multiPayerSumPaise)} / {formatINR(draftTotalPaise)}
+                                    {fmt(multiPayerSumPaise)} / {fmt(draftTotalPaise)}
                                   </span>
                                 </div>
                                 {members.map((m) => {
@@ -721,7 +756,7 @@ export default function BuddyDrawer({
                                           type="number"
                                           min="0"
                                           step="0.01"
-                                          placeholder="₹0"
+                                          placeholder="0"
                                           className="nb-input w-24 py-0.5 px-2 text-xs font-mono text-right"
                                           value={payerAmounts[m.id] || ""}
                                           onChange={(e) =>
@@ -751,7 +786,7 @@ export default function BuddyDrawer({
                             <Check className="w-4 h-4" />
                             {savingDraft
                               ? "Saving..."
-                              : `Confirm & Save ${formatINR(draftTotalPaise)}`}
+                              : `Confirm & Save ${fmt(draftTotalPaise)}`}
                           </button>
                         </div>
                       )}

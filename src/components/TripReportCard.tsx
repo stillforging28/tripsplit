@@ -4,18 +4,20 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { Download, FileDown, FileText, MapPin } from "lucide-react";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
-import { formatINR } from "@/lib/math/split";
+import { formatMoney, getTripCurrency } from "@/lib/math/currency";
 import type { MemberBalance, SettlementTransfer } from "@/lib/math/settle";
 import type { Expense, Stop, Trip, TripMember } from "@/types/database";
 
-function formatPdfRs(paise: number): string {
+// ASCII-safe currency formatting for jsPDF standard Helvetica font (supports any ISO currency)
+function formatPdfMoney(paise: number, currency: string): string {
+  const code = (currency || "INR").toUpperCase();
   const sign = paise < 0 ? "-" : "";
-  const absRupees = Math.abs(paise) / 100;
-  const formatted = absRupees.toLocaleString("en-IN", {
-    minimumFractionDigits: absRupees % 1 === 0 ? 0 : 2,
+  const absMajor = Math.abs(paise) / 100;
+  const formatted = absMajor.toLocaleString(code === "INR" ? "en-IN" : "en-US", {
+    minimumFractionDigits: absMajor % 1 === 0 ? 0 : 2,
     maximumFractionDigits: 2,
   });
-  return `${sign}Rs. ${formatted}`;
+  return `${sign}${code} ${formatted}`;
 }
 
 function buildSafeFilename(tripName: string, ext: "pdf" | "csv"): string {
@@ -44,6 +46,7 @@ export default function TripReportCard({
   autoDownloadOnMount = false,
 }: TripReportCardProps) {
   const autoDownloadedRef = useRef(false);
+  const currency = getTripCurrency(trip);
 
   const memberMap = useMemo(() => {
     const map = new Map<string, TripMember>();
@@ -58,7 +61,9 @@ export default function TripReportCard({
 
   const formatPayersLabel = useCallback(
     (exp: Expense, forPdf = false): string => {
-      const fmt = forPdf ? formatPdfRs : formatINR;
+      const fmt = forPdf
+        ? (p: number) => formatPdfMoney(p, currency)
+        : (p: number) => formatMoney(p, currency);
       if (exp.payers && exp.payers.length > 0) {
         return exp.payers
           .map(
@@ -71,7 +76,7 @@ export default function TripReportCard({
       }
       return memberMap.get(exp.paid_by_member_id)?.display_name || "Member";
     },
-    [memberMap]
+    [memberMap, currency]
   );
 
   const handleDownloadPDF = useCallback(() => {
@@ -94,7 +99,7 @@ export default function TripReportCard({
       64
     );
     doc.text(
-      `Total Cost: ${formatPdfRs(totalCostPaise)}   |   Places Visited: ${stops.length}   |   Squad: ${members.length} Members   |   Optimal Transfers: ${transfers.length}`,
+      `Total Cost: ${formatPdfMoney(totalCostPaise, currency)}   |   Places Visited: ${stops.length}   |   Squad: ${members.length} Members   |   Optimal Transfers: ${transfers.length}`,
       40,
       80
     );
@@ -136,9 +141,9 @@ export default function TripReportCard({
           ? transfers.map((t) => [
               memberMap.get(t.fromMemberId)?.display_name || "Member",
               memberMap.get(t.toMemberId)?.display_name || "Member",
-              formatPdfRs(t.amountPaise),
+              formatPdfMoney(t.amountPaise, currency),
             ])
-          : [["All Settled", "Everyone is square!", "Rs. 0"]],
+          : [["All Settled", "Everyone is square!", formatPdfMoney(0, currency)]],
       styles: { fontSize: 9, cellPadding: 5 },
       headStyles: { fillColor: [16, 185, 129] },
       margin: { left: 40, right: 40 },
@@ -155,9 +160,9 @@ export default function TripReportCard({
       head: [["Member", "Paid", "Consumed", "Net Balance"]],
       body: balances.map((b) => [
         memberMap.get(b.memberId)?.display_name || "Member",
-        formatPdfRs(b.paidPaise),
-        formatPdfRs(b.consumedPaise),
-        `${b.netPaise > 0 ? "+" : ""}${formatPdfRs(b.netPaise)}`,
+        formatPdfMoney(b.paidPaise, currency),
+        formatPdfMoney(b.consumedPaise, currency),
+        `${b.netPaise > 0 ? "+" : ""}${formatPdfMoney(b.netPaise, currency)}`,
       ]),
       styles: { fontSize: 9, cellPadding: 5 },
       headStyles: { fillColor: [124, 58, 237] },
@@ -181,9 +186,9 @@ export default function TripReportCard({
               e.category.toUpperCase(),
               formatPayersLabel(e, true),
               e.payment_mode.toUpperCase(),
-              formatPdfRs(e.amount_paise),
+              formatPdfMoney(e.amount_paise, currency),
             ])
-          : [["-", "No expenses logged", "-", "-", "-", "Rs. 0"]],
+          : [["-", "No expenses logged", "-", "-", "-", formatPdfMoney(0, currency)]],
       styles: { fontSize: 8.5, cellPadding: 4.5 },
       headStyles: { fillColor: [255, 107, 53] },
       margin: { left: 40, right: 40 },
@@ -201,7 +206,18 @@ export default function TripReportCard({
     );
 
     doc.save(buildSafeFilename(trip.name, "pdf"));
-  }, [trip, stops, members.length, expenses, balances, transfers, totalCostPaise, memberMap, formatPayersLabel]);
+  }, [
+    trip,
+    stops,
+    members.length,
+    expenses,
+    balances,
+    transfers,
+    totalCostPaise,
+    currency,
+    memberMap,
+    formatPayersLabel,
+  ]);
 
   // Auto-download PDF immediately when trip is closed!
   useEffect(() => {
@@ -212,7 +228,14 @@ export default function TripReportCard({
   }, [autoDownloadOnMount, handleDownloadPDF]);
 
   function handleDownloadCSV() {
-    const header = ["Date", "Title", "Category", "Paid By", "Mode", "Amount (INR)"];
+    const header = [
+      "Date",
+      "Title",
+      "Category",
+      "Paid By",
+      "Mode",
+      `Amount (${currency})`,
+    ];
     const rows = expenses.map((e) => [
       e.expense_date,
       `"${e.title.replace(/"/g, '""')}"`,
@@ -285,7 +308,9 @@ export default function TripReportCard({
       <div className="grid sm:grid-cols-3 gap-2.5 text-xs pt-2 border-t border-slate-200">
         <div className="bg-white rounded-xl border border-slate-300 p-2.5">
           <span className="text-slate-500 font-bold block">Total Trip Spend</span>
-          <span className="font-mono font-black text-base">{formatINR(totalCostPaise)}</span>
+          <span className="font-mono font-black text-base">
+            {formatMoney(totalCostPaise, currency)}
+          </span>
         </div>
         <div className="bg-white rounded-xl border border-slate-300 p-2.5">
           <span className="text-slate-500 font-bold block">Expenses Logged</span>
