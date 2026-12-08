@@ -7,24 +7,12 @@
 
 ---
 
-## 📸 Screenshots
-
-| Live Balances, Edit Bills & Settled Ticks | Encrypted Chat (Stickers, GIFs & Ciphertext Peek) |
-| :---: | :---: |
-| ![Expenses & Split Breakdown](public/screenshots/expenses.png) | ![Encrypted Chat](public/screenshots/chat.png) |
-
-| Shared Squad Photo Vault & Camera | Optimal Settlement & Analytics |
-| :---: | :---: |
-| ![Shared Photo Vault](public/screenshots/photos.png) | ![Settlement & Charts](public/screenshots/settle.png) |
-
----
-
 ## ✨ Core Features
 
 - **Multi-Stop Collaborative Itinerary & Google Maps:** Add, edit, reorder, and insert mid-route stops with optimistic concurrency (`version` locking), plus 1-click full multi-stop and per-leg Google Maps navigation links.
 - **Zero-Drift Multi-Payer Expense Engine:** Add & edit single or multi-payer expenses (*e.g., Aman ₹200 + Neha ₹600 = ₹800*), Equal & Exact splits, selectable base currency (`INR`, `USD`, `EUR`, `GBP`, etc.) formatted via `Intl.NumberFormat`, Cash/UPI planning pool with a 15% buffer, and plain-English split explanations.
 - **Live Settlement Sync ("Mark Paid"):** Marking a transfer as paid records a persisted row in `trip_settlements`, immediately updating Live Net Balances across all devices and automatically marking cleared expenses with a green **`Settled ✓`** badge.
-- **Encrypted-at-Rest Chat (Group & 1-on-1 DMs):** Messages, trip stickers, and GIFs are encrypted client-side using Web Crypto API (`PBKDF2` + `AES-256-GCM`) before storage, backed by **DM-isolated PostgreSQL RLS** so other group members cannot query private DMs.
+- **Encrypted-at-Rest Chat (Group & 1-on-1 DMs):** Messages, trip stickers, and GIFs are encrypted client-side using Web Crypto API (`PBKDF2` + `AES-256-GCM`) before storage, backed by **DM-isolated & anti-spoofing PostgreSQL RLS** so other group members cannot query private DMs or spoof senders.
 - **Shared Squad Camera & Auto-Folder Sync:** Real-time shared photo album synced via Supabase Realtime (with `< 400KB` payload constraint and automatic client compression), live camera Flip/Rotate controls, local device folder auto-mirroring & synced deletion (Chrome/Edge File System Access API), and 1-click `.zip` export.
 - **Privacy-Scoped Buddy AI & Auto-PDF Reports:** Seasonal route safety checks transmit only `(locationName, travelMonth)` (deterministic rules + shared DB cache + optional Gemini enrichment). Expense drafting, payment reminders, and closing PDF/CSV reports run **100% on-device**.
 
@@ -56,6 +44,18 @@
 | 7 | **Large squad ($N > 12$ members)** | Automatically switches from $O(3^N)$ DP to $O(N \log N)$ greedy | `audit.test.ts` #4 |
 | 8 | **Concurrent stop edits / reorders** | Optimistic locking via `version` column + reload toast | `RouteTab.tsx` |
 | 9 | **Partial / full settlement payments** | Persisted in `trip_settlements`; adjusts live balances & ticks | `audit.test.ts` #6 |
+
+---
+
+## 🛠️ Tech Stack
+
+| Layer | Technology |
+| :--- | :--- |
+| **Frontend** | Next.js (App Router), React, TypeScript, Tailwind CSS, Lucide Icons, Recharts |
+| **Backend & Realtime** | Supabase (PostgreSQL, Row-Level Security, Anonymous Auth, Realtime Sync, RPCs) |
+| **Client-Side Security** | Web Crypto API (`AES-256-GCM`, `PBKDF2-SHA256`) |
+| **Exports & Media** | `jspdf`, `jspdf-autotable`, `jszip`, File System Access API |
+| **Testing** | Vitest (14 automated unit tests covering split fairness, integer math, Bitmask DP & settlements) |
 
 ---
 
